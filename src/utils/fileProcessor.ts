@@ -15,19 +15,6 @@ export interface CanvasRect {
   auto?: boolean
 }
 
-export async function renderImageFile(file: File, canvas: HTMLCanvasElement) {
-  const bitmap = await createImageBitmap(file)
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Canvas is unavailable')
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  const originalWidth = bitmap.width
-  const originalHeight = bitmap.height
-  bitmap.close()
-  return { width: canvas.width, height: canvas.height, originalWidth, originalHeight }
-}
-
 export async function exportSanitizedImage(canvas: HTMLCanvasElement, originalName: string) {
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((item) => item ? resolve(item) : reject(new Error('Could not export image')), 'image/png'),

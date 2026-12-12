@@ -14,7 +14,6 @@ import {
 import {
   exportSanitizedImage,
   exportSanitizedPdf,
-  renderImageFile,
   renderPdfPage,
   downloadBlob,
   type CanvasRect,
@@ -122,10 +121,13 @@ function AppShell() {
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
+  const [ocrText, setOcrText] = useState('')
+  const [imageReady, setImageReady] = useState(false)
   const [preset, setPreset] = useState<SensitivityPreset>('standard')
   const [enabledCategories, setEnabledCategories] = useState<SensitiveCategory[]>(STANDARD_CATEGORIES)
   const [showCustomCategories, setShowCustomCategories] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const imageRef = useRef<HTMLImageElement | null>(null)
   const ocrMatchRectsRef = useRef<Map<string, CanvasRect[]>>(new Map())
 
   useEffect(() => {
@@ -166,6 +168,37 @@ function AppShell() {
       y: (touch.clientY - bounds.top) * (canvas.height / bounds.height),
     }
   }
+
+  const renderRedactedCanvas = useCallback(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    if (fileKind === 'image') {
+      const img = imageRef.current
+      if (!img) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(img, 0, 0)
+      ctx.fillStyle = '#000000'
+      for (const rect of rects[1] || []) {
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+      }
+      if (dragPreview) {
+        ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
+      }
+      return
+    }
+
+    if (fileKind === 'pdf') {
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.fillStyle = '#000000'
+      for (const rect of rects[pdfPage] || []) {
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+      }
+      if (dragPreview) ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
+    }
+  }, [dragPreview, fileKind, pdfPage, rects])
 
   const handleCanvasDown = (event: MouseEvent<HTMLCanvasElement>) => {
     const point = canvasPoint(event)
@@ -241,33 +274,45 @@ function AppShell() {
   }
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-
-    let cancelled = false
-    const redraw = async () => {
-      let ctx: CanvasRenderingContext2D | null
-      if (file && fileKind === 'image') {
-        await renderImageFile(file, canvas)
-      } else if (file && fileKind === 'pdf') {
-        await renderPdfPage(file, pdfPage, canvas)
-      }
-      if (cancelled) return
-      ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.fillStyle = '#000'
-      for (const rect of rects[pdfPage] || []) ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
-      if (dragPreview) ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
+    if (!file || fileKind !== 'image') {
+      setImageReady(false)
+      imageRef.current = null
+      return
     }
-    void redraw()
-    return () => { cancelled = true }
-  }, [rects, dragPreview, pdfPage, file, fileKind])
+
+    const canvas = canvasRef.current
+    const objectUrl = URL.createObjectURL(file)
+    const img = new Image()
+    imageRef.current = img
+    setImageReady(false)
+    setOcrText('')
+
+    img.onload = () => {
+      if (!canvas) return
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      imageRef.current = img
+      setImageReady(true)
+    }
+    img.src = objectUrl
+
+    return () => {
+      URL.revokeObjectURL(objectUrl)
+      if (imageRef.current === img) imageRef.current = null
+    }
+  }, [file, fileKind])
+
+  useEffect(() => {
+    if (fileKind !== 'image' || !imageReady) return
+    renderRedactedCanvas()
+  }, [fileKind, imageReady, rects, dragPreview, renderRedactedCanvas])
 
   useEffect(() => {
     if (!file || !canvasRef.current) return
-    if (fileKind === 'image') {
+    if (fileKind === 'image' && imageReady) {
       let cancelled = false
       setOcrStatus('Running local OCR...')
+      setOcrText('')
       setMatches([])
       ocrMatchRectsRef.current = new Map()
       setRects((current) => ({ ...current, 1: (current[1] || []).filter((rect) => !rect.auto) }))
@@ -276,7 +321,14 @@ function AppShell() {
         let worker: Awaited<ReturnType<typeof createWorker>> | null = null
         try {
           setOcrStatus('Loading OCR engine...')
-          const rendered = await renderImageFile(file, canvasRef.current!)
+          const img = imageRef.current
+          if (!img) return
+          const rendered = {
+            width: canvasRef.current!.width,
+            height: canvasRef.current!.height,
+            originalWidth: img.naturalWidth,
+            originalHeight: img.naturalHeight,
+          }
           worker = await createWorker('eng', undefined, {
             workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
             corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
@@ -301,11 +353,12 @@ function AppShell() {
             return
           }
           setOcrStatus('Scanning text: 0%')
-          const result = await worker.recognize(canvasRef.current!)
+          const result = await worker.recognize(img)
           await worker.terminate()
           if (cancelled) return
 
           const page = result.data as unknown as { text: string; blocks: OcrBlock[] | null }
+          setOcrText(page.text)
           const lines: OcrLine[] = []
           for (const block of page.blocks || []) {
             for (const paragraph of block.paragraphs || []) {
@@ -364,7 +417,7 @@ function AppShell() {
       void runOcr()
       return () => { cancelled = true }
     }
-  }, [file, fileKind, pro.customRules, enabledCategories])
+  }, [file, fileKind, imageReady, pro.customRules, enabledCategories])
 
   useEffect(() => {
     if (!file || fileKind !== 'pdf' || !canvasRef.current) return
@@ -372,8 +425,9 @@ function AppShell() {
       setPdfPageCount(result.pageCount)
       setPdfText(result.text)
       setMatches(detectSecrets(result.text, pro.customRules, enabledCategories))
+      renderRedactedCanvas()
     })
-  }, [file, fileKind, pdfPage, pro.customRules, enabledCategories])
+  }, [file, fileKind, pdfPage, pro.customRules, enabledCategories, renderRedactedCanvas])
 
   const processFile = async (incoming: File) => {
     if (!pro.consumeFileRedaction()) {
@@ -383,6 +437,7 @@ function AppShell() {
     setFile(incoming)
     const extension = incoming.name.split('.').pop()?.toLowerCase()
     if (incoming.type.startsWith('image/') || ['png', 'jpg', 'jpeg'].includes(extension || '')) {
+      setRects({})
       setFileKind('image')
     } else if (incoming.type === 'application/pdf' || extension === 'pdf') {
       setFileKind('pdf')
@@ -494,6 +549,7 @@ function AppShell() {
   const exportFile = async () => {
     if (!file) return
     if (fileKind === 'image' && canvasRef.current) {
+      renderRedactedCanvas()
       await exportSanitizedImage(canvasRef.current, file.name)
     } else if (fileKind === 'pdf') {
       await exportSanitizedPdf(file, rects)
@@ -668,6 +724,12 @@ function AppShell() {
                       }}
                     />
                   </div>
+                  {fileKind === 'image' && (
+                    <details className="ocr-text-panel" open>
+                      <summary>View Scanned OCR Text &amp; Matches</summary>
+                      <pre>{ocrText || (ocrStatus || 'Waiting for OCR scan...')}</pre>
+                    </details>
+                  )}
                 </div>
               )}
 
