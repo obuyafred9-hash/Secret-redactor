@@ -17,10 +17,8 @@ export interface CanvasRect {
 
 export async function renderImageFile(file: File, canvas: HTMLCanvasElement) {
   const bitmap = await createImageBitmap(file)
-  const maxWidth = 1400
-  const scale = Math.min(1, maxWidth / bitmap.width)
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
+  canvas.width = bitmap.width
+  canvas.height = bitmap.height
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas is unavailable')
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)

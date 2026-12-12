@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent, type TouchEvent } from 'react'
 import { createWorker } from 'tesseract.js'
 import { ProProvider, usePro } from './context/ProContext'
 import { detectSecrets, redactText, type CustomRule, type RedactionMatch } from './utils/redactor'
@@ -145,6 +145,16 @@ function AppShell() {
     }
   }
 
+  const touchCanvasPoint = (event: TouchEvent<HTMLCanvasElement>) => {
+    const canvas = event.currentTarget
+    const touch = event.touches[0]
+    const bounds = canvas.getBoundingClientRect()
+    return {
+      x: (touch.clientX - bounds.left) * (canvas.width / bounds.width),
+      y: (touch.clientY - bounds.top) * (canvas.height / bounds.height),
+    }
+  }
+
   const handleCanvasDown = (event: MouseEvent<HTMLCanvasElement>) => {
     const point = canvasPoint(event)
     setDragStart(point)
@@ -164,6 +174,49 @@ function AppShell() {
   const handleCanvasUp = (event: MouseEvent<HTMLCanvasElement>) => {
     if (!dragStart) return
     const point = canvasPoint(event)
+    const rect = {
+      x: Math.min(dragStart.x, point.x),
+      y: Math.min(dragStart.y, point.y),
+      width: Math.abs(point.x - dragStart.x),
+      height: Math.abs(point.y - dragStart.y),
+    }
+    if (rect.width > 4 && rect.height > 4) addRect(rect)
+    setDragStart(null)
+    setDragPreview(null)
+  }
+
+  const handleTouchStart = (event: TouchEvent<HTMLCanvasElement>) => {
+    event.preventDefault()
+    setDragStart(touchCanvasPoint(event))
+  }
+
+  const handleTouchMove = (event: TouchEvent<HTMLCanvasElement>) => {
+    event.preventDefault()
+    if (!dragStart) return
+    const point = touchCanvasPoint(event)
+    setDragPreview({
+      x: Math.min(dragStart.x, point.x),
+      y: Math.min(dragStart.y, point.y),
+      width: Math.abs(point.x - dragStart.x),
+      height: Math.abs(point.y - dragStart.y),
+    })
+  }
+
+  const handleTouchEnd = (event: TouchEvent<HTMLCanvasElement>) => {
+    event.preventDefault()
+    if (!dragStart) return
+    const touch = event.changedTouches[0]
+    if (!touch) {
+      setDragStart(null)
+      setDragPreview(null)
+      return
+    }
+    const canvas = event.currentTarget
+    const bounds = canvas.getBoundingClientRect()
+    const point = {
+      x: (touch.clientX - bounds.left) * (canvas.width / bounds.width),
+      y: (touch.clientY - bounds.top) * (canvas.height / bounds.height),
+    }
     const rect = {
       x: Math.min(dragStart.x, point.x),
       y: Math.min(dragStart.y, point.y),
@@ -208,14 +261,35 @@ function AppShell() {
       setRects((current) => ({ ...current, 1: (current[1] || []).filter((rect) => !rect.auto) }))
 
       const runOcr = async () => {
+        let worker: Awaited<ReturnType<typeof createWorker>> | null = null
         try {
+          setOcrStatus('Loading OCR engine...')
           const rendered = await renderImageFile(file, canvasRef.current!)
-          const worker = await createWorker('eng')
+          worker = await createWorker('eng', undefined, {
+            workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
+            corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
+            langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+            gzip: true,
+            logger: (message) => {
+              if (cancelled) return
+              if (message.status === 'recognizing text') {
+                const progress = Math.round((message.progress || 0) * 100)
+                setOcrStatus(`Scanning text: ${progress}%`)
+              } else if (message.status) {
+                setOcrStatus(message.status === 'loading tesseract core'
+                  ? 'Loading OCR engine core...'
+                  : message.status === 'loading language traineddata'
+                    ? 'Loading OCR language data...'
+                    : `OCR: ${message.status}`)
+              }
+            },
+          })
           if (cancelled) {
             await worker.terminate()
             return
           }
-          const result = await worker.recognize(file)
+          setOcrStatus('Scanning text: 0%')
+          const result = await worker.recognize(canvasRef.current!)
           await worker.terminate()
           if (cancelled) return
 
@@ -227,8 +301,8 @@ function AppShell() {
             }
           }
 
-          const scaleX = rendered.width / rendered.originalWidth
-          const scaleY = rendered.height / rendered.originalHeight
+          const scaleX = rendered.width === rendered.originalWidth ? 1 : rendered.width / rendered.originalWidth
+          const scaleY = rendered.height === rendered.originalHeight ? 1 : rendered.height / rendered.originalHeight
           const discovered: RedactionMatch[] = []
           const rectMap = new Map<string, CanvasRect[]>()
 
@@ -266,8 +340,12 @@ function AppShell() {
           setOcrStatus(discovered.length
             ? `Found ${discovered.length} sensitive item${discovered.length === 1 ? '' : 's'}`
             : 'OCR complete — no sensitive text detected')
-        } catch {
-          if (!cancelled) setOcrStatus('OCR could not process this image')
+        } catch (error) {
+          if (worker) await worker.terminate()
+          if (!cancelled) {
+            const detail = error instanceof Error ? error.message : 'Unknown Tesseract error'
+            setOcrStatus(`OCR error: ${detail}`)
+          }
         }
       }
 
@@ -494,7 +572,15 @@ function AppShell() {
                 <div className="canvas-panel">
                   <div className="canvas-toolbar">
                     <span>{file.name}</span>
-                    {fileKind === 'image' && <span>{ocrStatus}</span>}
+                    {fileKind === 'image' && (
+                      <span
+                        className={ocrStatus.startsWith('OCR error') ? 'ocr-status ocr-error' : 'ocr-status'}
+                        role={ocrStatus.startsWith('OCR error') ? 'alert' : 'status'}
+                      >
+                        {ocrStatus}
+                      </span>
+                    )}
+                    <span className="manual-tool">Manual blackout: drag</span>
                     {fileKind === 'pdf' && (
                       <div>
                         <button className="small-button" disabled={pdfPage <= 1} onClick={() => setPdfPage((page) => page - 1)}>Previous</button>
@@ -511,6 +597,9 @@ function AppShell() {
                       onMouseDown={handleCanvasDown}
                       onMouseMove={handleCanvasMove}
                       onMouseUp={handleCanvasUp}
+                      onTouchStart={handleTouchStart}
+                      onTouchMove={handleTouchMove}
+                      onTouchEnd={handleTouchEnd}
                       onMouseLeave={() => {
                         if (dragStart) {
                           setDragStart(null)
