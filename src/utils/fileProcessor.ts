@@ -12,6 +12,7 @@ export interface CanvasRect {
   width: number
   height: number
   page?: number
+  auto?: boolean
 }
 
 export async function renderImageFile(file: File, canvas: HTMLCanvasElement) {
@@ -23,8 +24,10 @@ export async function renderImageFile(file: File, canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas is unavailable')
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  const originalWidth = bitmap.width
+  const originalHeight = bitmap.height
   bitmap.close()
-  return { width: canvas.width, height: canvas.height }
+  return { width: canvas.width, height: canvas.height, originalWidth, originalHeight }
 }
 
 export async function exportSanitizedImage(canvas: HTMLCanvasElement, originalName: string) {
