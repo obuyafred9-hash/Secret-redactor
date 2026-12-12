@@ -42,6 +42,22 @@ button { cursor: pointer; }
 
 .workspace { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 320px; }
 .editor-panel { min-width:0; display:flex; flex-direction:column; border-right:1px solid #27272a; }
+.sensitivity-bar {
+  min-height:52px; display:flex; align-items:center; flex-wrap:wrap; gap:10px;
+  padding:8px 16px; border-bottom:1px solid #27272a; background:#101013;
+}
+.sensitivity-label { color:#71717a; font-size:10px; text-transform:uppercase; letter-spacing:.09em; }
+.preset-selector { display:flex; gap:4px; }
+.preset-selector button {
+  height:30px; border:1px solid #303036; border-radius:6px; background:#18181b;
+  color:#a1a1aa; padding:0 10px; font-size:11px;
+}
+.preset-selector button.active { background:#fafafa; border-color:#fafafa; color:#18181b; }
+.custom-categories {
+  flex-basis:100%; display:flex; flex-wrap:wrap; gap:6px 14px; padding:2px 0;
+}
+.custom-categories label { display:flex; align-items:center; gap:5px; color:#d4d4d8; font-size:11px; }
+.custom-categories input { accent-color:#fafafa; }
 .mode-tabs { height:49px; display:flex; align-items:flex-end; gap:2px; padding:0 16px; border-bottom:1px solid #27272a; }
 .mode-tabs button {
   height:36px; border:0; border-bottom:2px solid transparent; background:transparent;

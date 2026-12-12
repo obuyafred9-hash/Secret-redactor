@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent, type TouchEvent } from 'react'
 import { createWorker } from 'tesseract.js'
 import { ProProvider, usePro } from './context/ProContext'
-import { detectSecrets, redactText, type CustomRule, type RedactionMatch } from './utils/redactor'
+import {
+  detectSecrets,
+  redactText,
+  STANDARD_CATEGORIES,
+  STRICT_CATEGORIES,
+  type CustomRule,
+  type RedactionMatch,
+  type SensitiveCategory,
+  type SensitivityPreset,
+} from './utils/redactor'
 import {
   exportSanitizedImage,
   exportSanitizedPdf,
@@ -113,12 +122,15 @@ function AppShell() {
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
+  const [preset, setPreset] = useState<SensitivityPreset>('standard')
+  const [enabledCategories, setEnabledCategories] = useState<SensitiveCategory[]>(STANDARD_CATEGORIES)
+  const [showCustomCategories, setShowCustomCategories] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const ocrMatchRectsRef = useRef<Map<string, CanvasRect[]>>(new Map())
 
   useEffect(() => {
-    setMatches(detectSecrets(text, pro.customRules))
-  }, [text, pro.customRules])
+    setMatches(detectSecrets(text, pro.customRules, enabledCategories))
+  }, [text, pro.customRules, enabledCategories])
 
   const output = redactText(text, matches)
 
@@ -307,7 +319,7 @@ function AppShell() {
           const rectMap = new Map<string, CanvasRect[]>()
 
           lines.forEach((line, lineIndex) => {
-            const lineMatches = detectSecrets(line.text, pro.customRules)
+            const lineMatches = detectSecrets(line.text, pro.customRules, enabledCategories)
             for (const match of lineMatches) {
               const id = `ocr-line-${lineIndex}-${match.id}`
               const rect = rectForOcrMatch(match, line, scaleX, scaleY)
@@ -318,7 +330,7 @@ function AppShell() {
             }
 
             line.words.forEach((word, wordIndex) => {
-              const wordMatches = detectSecrets(word.text, pro.customRules)
+              const wordMatches = detectSecrets(word.text, pro.customRules, enabledCategories)
               for (const match of wordMatches) {
                 const id = `ocr-word-${lineIndex}-${wordIndex}-${match.id}`
                 const rect = unionBboxes([word.bbox], scaleX, scaleY)
@@ -352,16 +364,16 @@ function AppShell() {
       void runOcr()
       return () => { cancelled = true }
     }
-  }, [file, fileKind, pro.customRules])
+  }, [file, fileKind, pro.customRules, enabledCategories])
 
   useEffect(() => {
     if (!file || fileKind !== 'pdf' || !canvasRef.current) return
     renderPdfPage(file, pdfPage, canvasRef.current).then((result) => {
       setPdfPageCount(result.pageCount)
       setPdfText(result.text)
-      setMatches(detectSecrets(result.text, pro.customRules))
+      setMatches(detectSecrets(result.text, pro.customRules, enabledCategories))
     })
-  }, [file, fileKind, pdfPage, pro.customRules])
+  }, [file, fileKind, pdfPage, pro.customRules, enabledCategories])
 
   const processFile = async (incoming: File) => {
     if (!pro.consumeFileRedaction()) {
@@ -504,6 +516,32 @@ function AppShell() {
     ])
   }
 
+  const selectPreset = (nextPreset: SensitivityPreset) => {
+    setPreset(nextPreset)
+    setShowCustomCategories(nextPreset === 'custom')
+    if (nextPreset === 'standard') setEnabledCategories(STANDARD_CATEGORIES)
+    if (nextPreset === 'strict') setEnabledCategories(STRICT_CATEGORIES)
+  }
+
+  const toggleCategory = (category: SensitiveCategory) => {
+    setEnabledCategories((current) =>
+      current.includes(category)
+        ? current.filter((item) => item !== category)
+        : [...current, category],
+    )
+  }
+
+  const customCategoryLabels: Array<{ value: SensitiveCategory; label: string }> = [
+    { value: 'secrets', label: 'Passwords & secrets' },
+    { value: 'financial', label: 'Financial & banking' },
+    { value: 'identity', label: 'Government & legal IDs' },
+    { value: 'contact', label: 'Contact & network' },
+    { value: 'monetary', label: 'Monetary amounts' },
+    { value: 'people', label: 'Person names' },
+    { value: 'organizations', label: 'Organizations' },
+    { value: 'places', label: 'Locations & places' },
+  ]
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -519,6 +557,28 @@ function AppShell() {
 
       <main className="workspace">
         <section className="editor-panel">
+          <div className="sensitivity-bar">
+            <span className="sensitivity-label">Privacy level</span>
+            <div className="preset-selector" role="group" aria-label="Sensitivity preset">
+              <button className={preset === 'standard' ? 'active' : ''} onClick={() => selectPreset('standard')}>Standard</button>
+              <button className={preset === 'strict' ? 'active' : ''} onClick={() => selectPreset('strict')}>Strict / Full Privacy</button>
+              <button className={preset === 'custom' ? 'active' : ''} onClick={() => selectPreset('custom')}>Custom</button>
+            </div>
+            {showCustomCategories && (
+              <div className="custom-categories">
+                {customCategoryLabels.map(({ value, label }) => (
+                  <label key={value}>
+                    <input
+                      type="checkbox"
+                      checked={enabledCategories.includes(value)}
+                      onChange={() => toggleCategory(value)}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="mode-tabs">
             <button className={inputMode === 'text' ? 'active' : ''} onClick={() => setInputMode('text')}>Paste text</button>
             <button className={inputMode === 'file' ? 'active' : ''} onClick={() => setInputMode('file')}>Upload file</button>
