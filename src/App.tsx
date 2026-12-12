@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent, type TouchEvent } from 'react'
-import { createWorker } from 'tesseract.js'
+import { createWorker, PSM } from 'tesseract.js'
 import { ProProvider, usePro } from './context/ProContext'
 import {
   detectSecrets,
@@ -129,6 +129,48 @@ function AppShell() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const ocrMatchRectsRef = useRef<Map<string, CanvasRect[]>>(new Map())
+  const ocrWorkerRef = useRef<Awaited<ReturnType<typeof createWorker>> | null>(null)
+  const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
+
+  const getOcrWorker = useCallback(() => {
+    if (ocrWorkerRef.current) return Promise.resolve(ocrWorkerRef.current)
+    if (ocrWorkerPromiseRef.current) return ocrWorkerPromiseRef.current
+
+    const workerPromise = createWorker('eng', undefined, {
+      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
+      corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
+      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+      gzip: true,
+      cacheMethod: 'write',
+    }).then(async (worker) => {
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
+      ocrWorkerRef.current = worker
+      return worker
+    }).catch((error) => {
+      ocrWorkerPromiseRef.current = null
+      throw error
+    })
+
+    ocrWorkerPromiseRef.current = workerPromise
+    return workerPromise
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void getOcrWorker().then((worker) => {
+      if (!active) {
+        void worker.terminate()
+      }
+    }).catch(() => {})
+    return () => {
+      active = false
+      if (ocrWorkerRef.current) {
+        void ocrWorkerRef.current.terminate()
+        ocrWorkerRef.current = null
+      }
+      ocrWorkerPromiseRef.current = null
+    }
+  }, [getOcrWorker])
 
   useEffect(() => {
     setMatches(detectSecrets(text, pro.customRules, enabledCategories))
@@ -318,43 +360,25 @@ function AppShell() {
       setRects((current) => ({ ...current, 1: (current[1] || []).filter((rect) => !rect.auto) }))
 
       const runOcr = async () => {
-        let worker: Awaited<ReturnType<typeof createWorker>> | null = null
         try {
           setOcrStatus('Loading OCR engine...')
           const img = imageRef.current
           if (!img) return
-          const rendered = {
-            width: canvasRef.current!.width,
-            height: canvasRef.current!.height,
-            originalWidth: img.naturalWidth,
-            originalHeight: img.naturalHeight,
-          }
-          worker = await createWorker('eng', undefined, {
-            workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
-            corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
-            langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
-            gzip: true,
-            logger: (message) => {
-              if (cancelled) return
-              if (message.status === 'recognizing text') {
-                const progress = Math.round((message.progress || 0) * 100)
-                setOcrStatus(`Scanning text: ${progress}%`)
-              } else if (message.status) {
-                setOcrStatus(message.status === 'loading tesseract core'
-                  ? 'Loading OCR engine core...'
-                  : message.status === 'loading language traineddata'
-                    ? 'Loading OCR language data...'
-                    : `OCR: ${message.status}`)
-              }
-            },
-          })
-          if (cancelled) {
-            await worker.terminate()
-            return
-          }
+
+          const scale = Math.min(1, 1000 / img.naturalWidth)
+          const scaledWidth = Math.max(1, Math.round(img.naturalWidth * scale))
+          const scaledHeight = Math.max(1, Math.round(img.naturalHeight * scale))
+          const ocrCanvas = document.createElement('canvas')
+          ocrCanvas.width = scaledWidth
+          ocrCanvas.height = scaledHeight
+          const ocrContext = ocrCanvas.getContext('2d')
+          if (!ocrContext) throw new Error('OCR canvas is unavailable')
+          ocrContext.drawImage(img, 0, 0, scaledWidth, scaledHeight)
+
+          const worker = await getOcrWorker()
+          if (cancelled) return
           setOcrStatus('Scanning text: 0%')
-          const result = await worker.recognize(img)
-          await worker.terminate()
+          const result = await worker.recognize(ocrCanvas)
           if (cancelled) return
 
           const page = result.data as unknown as { text: string; blocks: OcrBlock[] | null }
@@ -366,8 +390,8 @@ function AppShell() {
             }
           }
 
-          const scaleX = rendered.width === rendered.originalWidth ? 1 : rendered.width / rendered.originalWidth
-          const scaleY = rendered.height === rendered.originalHeight ? 1 : rendered.height / rendered.originalHeight
+          const scaleX = img.naturalWidth / scaledWidth
+          const scaleY = img.naturalHeight / scaledHeight
           const discovered: RedactionMatch[] = []
           const rectMap = new Map<string, CanvasRect[]>()
 
@@ -406,7 +430,6 @@ function AppShell() {
             ? `Found ${discovered.length} sensitive item${discovered.length === 1 ? '' : 's'}`
             : 'OCR complete — no sensitive text detected')
         } catch (error) {
-          if (worker) await worker.terminate()
           if (!cancelled) {
             const detail = error instanceof Error ? error.message : 'Unknown Tesseract error'
             setOcrStatus(`OCR error: ${detail}`)
@@ -417,7 +440,7 @@ function AppShell() {
       void runOcr()
       return () => { cancelled = true }
     }
-  }, [file, fileKind, imageReady, pro.customRules, enabledCategories])
+  }, [file, fileKind, getOcrWorker, imageReady, pro.customRules, enabledCategories])
 
   useEffect(() => {
     if (!file || fileKind !== 'pdf' || !canvasRef.current) return
