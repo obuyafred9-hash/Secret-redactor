@@ -1,0 +1,83 @@
+interface Env {
+  PAYSTACK_SECRET_KEY: string
+  PRO_ACTIVATION_SIGNING_KEY?: string
+}
+
+interface PaystackResponse {
+  status: boolean
+  message?: string
+  data?: {
+    status: string
+    reference: string
+    amount: number
+    currency: string
+    customer?: { email?: string }
+  }
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
+  })
+}
+
+async function sign(value: string, secret: string) {
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(value))
+  return Array.from(new Uint8Array(signature), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+}
+
+export async function onRequestPost(context: { env: Env; request: Request }) {
+  const secret = context.env.PAYSTACK_SECRET_KEY
+  if (!secret) return json({ error: 'Paystack secret key is not configured.' }, 500)
+
+  let reference: string
+  try {
+    const body = await context.request.json() as { reference?: unknown }
+    reference = typeof body.reference === 'string' ? body.reference.trim() : ''
+  } catch {
+    return json({ error: 'Invalid JSON body.' }, 400)
+  }
+  if (!reference) return json({ error: 'A Paystack transaction reference is required.' }, 400)
+
+  const response = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    { headers: { Authorization: `Bearer ${secret}` } },
+  )
+  if (!response.ok) return json({ error: 'Paystack verification failed.' }, 502)
+
+  const result = await response.json() as PaystackResponse
+  if (!result.status || result.data?.status !== 'success') {
+    return json({ error: 'Transaction was not successful.' }, 402)
+  }
+
+  const signingSecret = context.env.PRO_ACTIVATION_SIGNING_KEY || secret
+  const payload = JSON.stringify({
+    verified: true,
+    reference: result.data.reference,
+    email: result.data.customer?.email || null,
+    amount: result.data.amount,
+    currency: result.data.currency,
+  })
+  const signature = await sign(payload, signingSecret)
+  const payloadHex = Array.from(new TextEncoder().encode(payload), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+  return json({
+    verified: true,
+    token: `${payloadHex}.${signature}`,
+  })
+}
