@@ -69,6 +69,8 @@ export async function exportSanitizedPdf(
   exportDoc.setKeywords([])
   exportDoc.setProducer('Secret Redactor')
   exportDoc.setCreator('')
+  exportDoc.setCreationDate(new Date(0))
+  exportDoc.setModificationDate(new Date(0))
 
   const task = pdfjs.getDocument({ data: await file.arrayBuffer() })
   const pdf = await task.promise

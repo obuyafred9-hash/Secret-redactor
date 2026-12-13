@@ -170,6 +170,46 @@ function unionBboxes(bboxes: OcrBbox[], scaleX: number, scaleY: number): CanvasR
   }
 }
 
+function normalizeOcrText(value: string) {
+  return value
+    .replace(/\s*([@_.\-:/])\s*/g, '$1')
+    .replace(/^[.,;:()[\]"']+|[.,;:()[\]"']+$/g, '')
+    .trim()
+}
+
+function mergeAdjacentRects(rects: CanvasRect[], padding = 4, gap = 12): CanvasRect[] {
+  const merged = rects
+    .map((rect) => ({
+      ...rect,
+      x: Math.max(0, rect.x - padding),
+      y: Math.max(0, rect.y - padding),
+      width: rect.width + padding * 2,
+      height: rect.height + padding * 2,
+    }))
+    .sort((a, b) => (a.y - b.y) || (a.x - b.x))
+
+  const result: CanvasRect[] = []
+  for (const rect of merged) {
+    const candidates = result.filter((other) =>
+      rect.y < other.y + other.height &&
+      rect.y + rect.height > other.y &&
+      rect.x <= other.x + other.width + gap &&
+      rect.x + rect.width + gap >= other.x,
+    )
+    if (!candidates.length) {
+      result.push({ ...rect })
+      continue
+    }
+    const target = candidates[0]
+    const x0 = Math.min(target.x, rect.x)
+    const y0 = Math.min(target.y, rect.y)
+    const x1 = Math.max(target.x + target.width, rect.x + rect.width)
+    const y1 = Math.max(target.y + target.height, rect.y + rect.height)
+    Object.assign(target, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
+  }
+  return result
+}
+
 function drawBlackBoxes(ctx: CanvasRenderingContext2D, rects: CanvasRect[]) {
   ctx.fillStyle = '#000000'
   for (const rect of rects) {
@@ -450,6 +490,21 @@ function AppShell() {
           const ocrContext = ocrCanvas.getContext('2d')
           if (!ocrContext) throw new Error('OCR canvas is unavailable')
           ocrContext.drawImage(img, 0, 0, scaledWidth, scaledHeight)
+          const imageData = ocrContext.getImageData(0, 0, scaledWidth, scaledHeight)
+          const pixels = imageData.data
+          let luminanceTotal = 0
+          for (let index = 0; index < pixels.length; index += 4) {
+            luminanceTotal += pixels[index] * 0.299 + pixels[index + 1] * 0.587 + pixels[index + 2] * 0.114
+          }
+          const averageLuminance = luminanceTotal / (pixels.length / 4)
+          const inverted = averageLuminance < 110
+          for (let index = 0; index < pixels.length; index += 4) {
+            let gray = pixels[index] * 0.299 + pixels[index + 1] * 0.587 + pixels[index + 2] * 0.114
+            if (inverted) gray = 255 - gray
+            gray = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128))
+            pixels[index] = pixels[index + 1] = pixels[index + 2] = gray
+          }
+          ocrContext.putImageData(imageData, 0, 0)
 
           const worker = await getOcrWorker()
           if (cancelled) return
@@ -495,13 +550,13 @@ function AppShell() {
               const id = `ocr-line-${lineIndex}-${match.id}`
               discovered.push({ ...match, id })
 
-              const normalizedMatch = match.value.replace(/\s+/g, '').toLowerCase()
-              const normalizedLine = line.text.replace(/\s+/g, '').toLowerCase()
+              const normalizedMatch = normalizeOcrText(match.value).replace(/\s+/g, '').toLowerCase()
+              const normalizedLine = normalizeOcrText(line.text).replace(/\s+/g, '').toLowerCase()
               const spansEntireLine = normalizedMatch === normalizedLine ||
                 (normalizedLine.length >= 20 && normalizedMatch.includes(normalizedLine))
               const matchingWordBboxes = line.words
                 .filter((word) => {
-                  const normalizedWord = word.text.replace(/\s+/g, '').toLowerCase()
+                  const normalizedWord = normalizeOcrText(word.text).replace(/\s+/g, '').toLowerCase()
                   return normalizedWord.length >= 3 &&
                     (normalizedMatch.includes(normalizedWord) || normalizedWord.includes(normalizedMatch))
                 })
@@ -532,15 +587,16 @@ function AppShell() {
 
           })
 
+          const mergedAutoBoxes = mergeAdjacentRects(autoBoxes)
           ocrMatchRectsRef.current = rectMap
           setMatches(discovered)
-          setDetectedBoxes(autoBoxes)
+          setDetectedBoxes(mergedAutoBoxes)
           setRects((current) => {
             const manualRects = (current[1] || []).filter((rect) => !rect.auto)
-            return { ...current, 1: [...manualRects, ...autoBoxes] }
+            return { ...current, 1: [...manualRects, ...mergedAutoBoxes] }
           })
-          const baseStatus = `Read ${words.length} words, ${lines.length} lines — Auto-detected ${autoBoxes.length} sensitive items`
-          setOcrStatus(autoBoxes.length === 0
+          const baseStatus = `Read ${words.length} words, ${lines.length} lines — Auto-detected ${mergedAutoBoxes.length} sensitive items`
+          setOcrStatus(mergedAutoBoxes.length === 0
             ? `${baseStatus} — ${rawText.slice(0, 120)}`
             : baseStatus)
         } catch (error) {
@@ -581,7 +637,7 @@ function AppShell() {
     }
     setFile(incoming)
     const extension = incoming.name.split('.').pop()?.toLowerCase()
-    if (incoming.type.startsWith('image/') || ['png', 'jpg', 'jpeg'].includes(extension || '')) {
+    if (incoming.type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp'].includes(extension || '')) {
       loadImageFile(incoming)
     } else if (incoming.type === 'application/pdf' || extension === 'pdf') {
       setFileKind('pdf')
@@ -598,7 +654,7 @@ function AppShell() {
   const runTestSample = () => {
     const canvas = document.createElement('canvas')
     canvas.width = 900
-    canvas.height = 360
+    canvas.height = 420
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       setOcrStatus('OCR error: Test sample canvas is unavailable')
@@ -611,15 +667,17 @@ function AppShell() {
     ctx.font = '34px Arial'
     ctx.textBaseline = 'top'
     ctx.fillText('Email: test@example.com', 40, 50)
-    ctx.fillText('Key: sk_live_9876543210abcdef123456', 40, 150)
-    ctx.fillText('Phone: +1-555-234-5678', 40, 250)
+    ctx.fillText('Key: sk_live_9876543210abcdef123456', 40, 120)
+    ctx.fillText('Phone: +1-555-234-5678', 40, 190)
+    ctx.fillText('IBAN: GB29NWBK60161331926819', 40, 260)
+    ctx.fillText('Password: MySecretPass99!', 40, 330)
 
     canvas.toBlob((blob) => {
       if (!blob) {
         setOcrStatus('OCR error: Could not generate test sample')
         return
       }
-      loadImageFile(new File([blob], 'test-sample.png', { type: 'image/png' }))
+      void processFile(new File([blob], 'test-sample.png', { type: 'image/png' }))
     }, 'image/png')
   }
 
@@ -628,6 +686,22 @@ function AppShell() {
     const files = Array.from(event.dataTransfer.files)
     if (files.length > 1 && !pro.isPro) {
       setPricingOpen(true)
+      return
+    }
+    if (files.length > 1 && pro.isPro) {
+      const textFiles = files.filter((item) =>
+        /\.(txt|log|json|csv|env)$/i.test(item.name),
+      )
+      if (textFiles.length) {
+        const contents = await Promise.all(textFiles.map((item) => item.text()))
+        setText(contents.join('\n\n--- Next file ---\n\n'))
+        setInputMode('text')
+        setFileKind('text')
+        setFile(null)
+      }
+      for (const item of files.filter((fileItem) => !textFiles.includes(fileItem))) {
+        await processFile(item)
+      }
       return
     }
     if (files[0]) await processFile(files[0])
@@ -841,7 +915,7 @@ function AppShell() {
                   id="upload-image"
                   className="file-upload-input"
                   type="file"
-                  accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                  accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                   onChange={(event) => {
                     const incoming = event.target.files?.[0]
                     if (incoming) void processFile(incoming)
@@ -858,7 +932,7 @@ function AppShell() {
               >
                 <input
                   type="file"
-                  accept=".txt,.log,.json,.csv,.env,.png,.jpg,.jpeg,.pdf"
+                  accept=".txt,.log,.json,.csv,.env,.png,.jpg,.jpeg,.webp,.pdf"
                   multiple
                   onChange={(event) => {
                     const incoming = Array.from(event.target.files || [])
@@ -868,7 +942,7 @@ function AppShell() {
                 />
                 <div className="drop-icon">↑</div>
                 <strong>Drop files here</strong>
-                <span>TXT, LOG, JSON, CSV, ENV, PNG, JPG, or PDF</span>
+                <span>TXT, LOG, JSON, CSV, ENV, PNG, JPG, WEBP, or PDF</span>
               </div>
 
               {file && (fileKind === 'image' || fileKind === 'pdf') && (

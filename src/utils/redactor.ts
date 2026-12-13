@@ -96,6 +96,16 @@ const entropy = (value: string) => {
   return result
 }
 
+const ibanValid = (value: string) => {
+  const compact = value.replace(/[\s-]/g, '').toUpperCase()
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact)) return false
+  const rearranged = compact.slice(4) + compact.slice(0, 4)
+  const numeric = rearranged.replace(/[A-Z]/g, (char) => String(char.charCodeAt(0) - 55))
+  let remainder = 0
+  for (const digit of numeric) remainder = (remainder * 10 + Number(digit)) % 97
+  return remainder === 1
+}
+
 export function detectSecrets(
   text: string,
   customRules: CustomRule[] = [],
@@ -120,10 +130,10 @@ export function detectSecrets(
 
   // Passwords, secrets, keys, and credentials
   pattern('AWS Access Key', 'secrets', /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g)
-  pattern('Stripe Key', 'secrets', /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g)
-  pattern('GitHub Token', 'secrets', /\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{20,255})\b/g)
-  pattern('OpenAI Key', 'secrets', /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|sk_[A-Za-z0-9_-]{20,})\b/g)
-  pattern('JWT', 'secrets', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g)
+  pattern('Stripe Key', 'secrets', /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g)
+  pattern('GitHub Token', 'secrets', /\b(?:gh[pousr]|glpat|xoxb|xoxp|AIza)[A-Za-z0-9_-]{16,}\b/g)
+  pattern('OpenAI Key', 'secrets', /\b(?:sk-[A-Za-z0-9_-]{20,}|(?:sk|pk|rk)_anthropic_[A-Za-z0-9_-]{20,})\b/g)
+  pattern('JWT', 'secrets', /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g)
   pattern('OAuth Token', 'secrets', /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}\b/gi)
   pattern('Private Key', 'secrets', /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z0-9]+)* PRIVATE KEY-----/g)
   pattern('Database URL', 'secrets', /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|mssql|redis|amqp(?:s)?|cockroachdb):\/\/[^\s"'<>]+/gi)
@@ -131,14 +141,35 @@ export function detectSecrets(
   pattern('Labeled Credential', 'secrets',
     /(?:\b(?:password|passwd|pwd|passcode|pin|secret|token|auth(?:entication)?|api[_ -]?key|access[_ -]?key|client[_ -]?secret|otp|verification[_ -]?code)\b\s*(?:[:=]|is)\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;"'<>{}\]\)]+)/gi)
 
+  // A sensitive label protects every token following it on the same line.
+  if (enabled.has('secrets') || enabled.has('financial') || enabled.has('identity') || enabled.has('contact')) {
+    const sensitiveLabel = /\b(password|passwd|pwd|pin|otp|code|secret|token|key|api|account|acct|iban|routing|ssn|passport|id|card|cvv|dob|phone|tel|email|address)\b\s*[:=]\s*/gi
+    for (const lineMatch of text.matchAll(/[^\r\n]+/g)) {
+      const line = lineMatch[0]
+      const lineStart = lineMatch.index ?? 0
+      sensitiveLabel.lastIndex = 0
+      for (const labelMatch of line.matchAll(sensitiveLabel)) {
+        const valueStart = (labelMatch.index ?? 0) + labelMatch[0].length
+        const valueText = line.slice(valueStart).trim()
+        if (!valueText) continue
+        const valueEnd = valueText.length
+        const absoluteStart = lineStart + valueStart
+        add('Labeled Credential', 'secrets', valueText, absoluteStart, absoluteStart + valueEnd)
+      }
+    }
+  }
+
   // Financial
-  pattern('IBAN', 'financial', /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g)
+  for (const ibanMatch of text.matchAll(/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g)) {
+    if (ibanValid(ibanMatch[0])) add('IBAN', 'financial', ibanMatch[0], ibanMatch.index ?? 0)
+  }
   pattern('SWIFT / BIC', 'financial', /\b[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b/g)
   pattern('Routing / Sort Code', 'financial',
     /\b(?:routing(?:\s*(?:number|no\.?|#))?|sort(?:\s*(?:code|number|no\.?|#))?|ABA)\s*[:=#]?\s*(?:\d{2}-\d{2}-\d{4}|\d{6}-\d{4}|\d{9})\b/gi)
   pattern('Bank Account', 'financial',
     /\b(?:account(?:\s*(?:number|no\.?|#))?|acct(?:\s*(?:number|no\.?|#))?|IBAN)\s*[:=#]?\s*[A-Z0-9][A-Z0-9 -]{6,33}\b/gi)
   pattern('Card Expiry', 'financial', /\b(?:exp(?:iry)?(?:\s*date)?|valid\s*thru)\s*[:=#]?\s*(?:0?[1-9]|1[0-2])\s*[\/.-]\s*(?:\d{2}|\d{4})\b/gi)
+  pattern('Card Expiry', 'financial', /\b(?:0?[1-9]|1[0-2])[\/.-](?:\d{2}|\d{4})\b/g)
   pattern('CVV', 'financial', /\b(?:CVV2?|CVC|CID|security\s*(?:code|number))\s*[:=#]?\s*\d{3,4}\b/gi)
   pattern('Transaction Reference', 'financial',
     /\b(?:transaction(?:\s*(?:id|number|ref(?:erence)?|no\.?|#))?|txn(?:\s*(?:id|ref(?:erence)?|no\.?|#))?|payment\s*ref(?:erence)?|trace\s*(?:number|id))\s*[:=#]?\s*[A-Z0-9][A-Z0-9._-]{4,40}\b/gi)
