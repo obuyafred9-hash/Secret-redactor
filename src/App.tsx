@@ -231,8 +231,12 @@ function AppShell() {
   const [pdfPageCount, setPdfPageCount] = useState(1)
   const [pdfPage, setPdfPage] = useState(1)
   const [rects, setRects] = useState<Record<number, CanvasRect[]>>({})
-  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null)
-  const [dragPreview, setDragPreview] = useState<CanvasRect | null>(null)
+  const [manualBoxes, setManualBoxes] = useState<Record<number, CanvasRect[]>>({})
+  const [manualUndo, setManualUndo] = useState<Record<number, CanvasRect[][]>>({})
+  const [manualRedo, setManualRedo] = useState<Record<number, CanvasRect[][]>>({})
+  const [pointA, setPointA] = useState<{ x: number; y: number } | null>(null)
+  const [barHeightPreset, setBarHeightPreset] = useState<'small' | 'medium' | 'large'>('medium')
+  const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
@@ -298,6 +302,16 @@ function AppShell() {
   const output = redactText(text, matches)
 
   const addRect = useCallback((rect: CanvasRect) => {
+    const page = fileKind === 'pdf' ? pdfPage : 1
+    setManualUndo((current) => ({
+      ...current,
+      [page]: [...(current[page] || []), [...(manualBoxes[page] || [])]],
+    }))
+    setManualRedo((current) => ({ ...current, [page]: [] }))
+    setManualBoxes((current) => ({
+      ...current,
+      [page]: [...(current[page] || []), rect],
+    }))
     if (fileKind === 'pdf') {
       setRects((current) => ({
         ...current,
@@ -309,7 +323,7 @@ function AppShell() {
         1: [...(current[1] || []), rect],
       }))
     }
-  }, [fileKind, pdfPage])
+  }, [fileKind, manualBoxes, pdfPage])
 
   const canvasPoint = (event: MouseEvent<HTMLCanvasElement>) => {
     const canvas = event.currentTarget
@@ -317,16 +331,6 @@ function AppShell() {
     return {
       x: (event.clientX - bounds.left) * (canvas.width / bounds.width),
       y: (event.clientY - bounds.top) * (canvas.height / bounds.height),
-    }
-  }
-
-  const touchCanvasPoint = (event: TouchEvent<HTMLCanvasElement>) => {
-    const canvas = event.currentTarget
-    const touch = event.touches[0]
-    const bounds = canvas.getBoundingClientRect()
-    return {
-      x: (touch.clientX - bounds.left) * (canvas.width / bounds.width),
-      y: (touch.clientY - bounds.top) * (canvas.height / bounds.height),
     }
   }
 
@@ -341,9 +345,6 @@ function AppShell() {
       if (!ctx) return
       ctx.drawImage(img, 0, 0)
       drawBlackBoxes(ctx, rects[1] || [])
-      if (dragPreview) {
-        ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
-      }
       return
     }
 
@@ -354,81 +355,111 @@ function AppShell() {
       for (const rect of rects[pdfPage] || []) {
         ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
       }
-      if (dragPreview) ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
     }
-  }, [dragPreview, fileKind, pdfPage, rects])
+  }, [fileKind, pdfPage, rects])
 
-  const handleCanvasDown = (event: MouseEvent<HTMLCanvasElement>) => {
-    const point = canvasPoint(event)
-    setDragStart(point)
-  }
+  const drawPointAPreview = useCallback((point: { x: number; y: number } | null) => {
+    if (!point) return
+    const canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    const radius = Math.max(5, canvas.width * 0.004)
+    ctx.save()
+    ctx.strokeStyle = '#ffffff'
+    ctx.fillStyle = '#000000'
+    ctx.lineWidth = Math.max(2, canvas.width * 0.002)
+    ctx.beginPath()
+    ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(point.x - radius * 2, point.y)
+    ctx.lineTo(point.x + radius * 2, point.y)
+    ctx.moveTo(point.x, point.y - radius * 2)
+    ctx.lineTo(point.x, point.y + radius * 2)
+    ctx.stroke()
+    ctx.restore()
+  }, [])
 
-  const handleCanvasMove = (event: MouseEvent<HTMLCanvasElement>) => {
-    if (!dragStart) return
-    const point = canvasPoint(event)
-    setDragPreview({
-      x: Math.min(dragStart.x, point.x),
-      y: Math.min(dragStart.y, point.y),
-      width: Math.abs(point.x - dragStart.x),
-      height: Math.abs(point.y - dragStart.y),
-    })
-  }
-
-  const handleCanvasUp = (event: MouseEvent<HTMLCanvasElement>) => {
-    if (!dragStart) return
-    const point = canvasPoint(event)
-    const rect = {
-      x: Math.min(dragStart.x, point.x),
-      y: Math.min(dragStart.y, point.y),
-      width: Math.abs(point.x - dragStart.x),
-      height: Math.abs(point.y - dragStart.y),
+  const createTwoTapRect = useCallback((a: { x: number; y: number }, b: { x: number; y: number }) => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const naturalWidth = canvas.width
+    const naturalHeight = canvas.height
+    const left = Math.max(0, Math.min(a.x, b.x) - 4)
+    const right = Math.min(naturalWidth, Math.max(a.x, b.x) + 4)
+    const verticalDifference = Math.abs(b.y - a.y)
+    const oneLineHeight = naturalHeight * 0.04
+    if (verticalDifference <= oneLineHeight) {
+      const heightPercent = barHeightPreset === 'small'
+        ? 0.025
+        : barHeightPreset === 'large'
+          ? 0.065
+          : 0.04
+      const height = naturalHeight * heightPercent
+      const centerY = (a.y + b.y) / 2
+      const y = Math.max(0, Math.min(naturalHeight - height, centerY - height / 2))
+      return { x: left, y, width: Math.max(1, right - left), height }
     }
-    if (rect.width > 4 && rect.height > 4) addRect(rect)
-    setDragStart(null)
-    setDragPreview(null)
+    const y = Math.max(0, Math.min(a.y, b.y))
+    const bottom = Math.min(naturalHeight, Math.max(a.y, b.y))
+    return { x: left, y, width: Math.max(1, right - left), height: Math.max(1, bottom - y) }
+  }, [barHeightPreset])
+
+  const handleCanvasClick = (event: MouseEvent<HTMLCanvasElement>) => {
+    if (suppressNextCanvasClickRef.current) {
+      suppressNextCanvasClickRef.current = false
+      return
+    }
+    const point = canvasPoint(event)
+    if (pointA) {
+      const rect = createTwoTapRect(pointA, point)
+      if (rect) addRect(rect)
+      setPointA(null)
+    } else {
+      setPointA(point)
+    }
   }
+
+  const touchGestureActiveRef = useRef(false)
+  const touchCountRef = useRef(0)
+  const suppressNextCanvasClickRef = useRef(false)
 
   const handleTouchStart = (event: TouchEvent<HTMLCanvasElement>) => {
-    event.preventDefault()
-    setDragStart(touchCanvasPoint(event))
+    touchCountRef.current = event.touches.length
+    if (event.touches.length >= 2) touchGestureActiveRef.current = true
   }
 
   const handleTouchMove = (event: TouchEvent<HTMLCanvasElement>) => {
-    event.preventDefault()
-    if (!dragStart) return
-    const point = touchCanvasPoint(event)
-    setDragPreview({
-      x: Math.min(dragStart.x, point.x),
-      y: Math.min(dragStart.y, point.y),
-      width: Math.abs(point.x - dragStart.x),
-      height: Math.abs(point.y - dragStart.y),
-    })
+    touchCountRef.current = event.touches.length
+    if (event.touches.length >= 2) touchGestureActiveRef.current = true
   }
 
   const handleTouchEnd = (event: TouchEvent<HTMLCanvasElement>) => {
-    event.preventDefault()
-    if (!dragStart) return
-    const touch = event.changedTouches[0]
-    if (!touch) {
-      setDragStart(null)
-      setDragPreview(null)
+    if (touchGestureActiveRef.current || touchCountRef.current > 1) {
+      if (event.touches.length === 0) {
+        touchGestureActiveRef.current = false
+        touchCountRef.current = 0
+      }
       return
     }
+    const touch = event.changedTouches[0]
+    if (!touch) return
+    suppressNextCanvasClickRef.current = true
     const canvas = event.currentTarget
     const bounds = canvas.getBoundingClientRect()
     const point = {
       x: (touch.clientX - bounds.left) * (canvas.width / bounds.width),
       y: (touch.clientY - bounds.top) * (canvas.height / bounds.height),
     }
-    const rect = {
-      x: Math.min(dragStart.x, point.x),
-      y: Math.min(dragStart.y, point.y),
-      width: Math.abs(point.x - dragStart.x),
-      height: Math.abs(point.y - dragStart.y),
+    if (pointA) {
+      const rect = createTwoTapRect(pointA, point)
+      if (rect) addRect(rect)
+      setPointA(null)
+    } else {
+      setPointA(point)
     }
-    if (rect.width > 4 && rect.height > 4) addRect(rect)
-    setDragStart(null)
-    setDragPreview(null)
+    touchCountRef.current = event.touches.length
   }
 
   useEffect(() => {
@@ -463,10 +494,17 @@ function AppShell() {
   useEffect(() => {
     if (fileKind !== 'image' || !imageReady) return
     renderRedactedCanvas()
-  }, [fileKind, imageReady, rects, dragPreview, renderRedactedCanvas])
+    drawPointAPreview(pointA)
+  }, [fileKind, imageReady, rects, pointA, renderRedactedCanvas, drawPointAPreview])
 
   useEffect(() => {
-    if (!file || !canvasRef.current) return
+    if (fileKind !== 'pdf' || !canvasRef.current) return
+    renderRedactedCanvas()
+    drawPointAPreview(pointA)
+  }, [fileKind, pdfPage, pointA, rects, renderRedactedCanvas, drawPointAPreview])
+
+  useEffect(() => {
+    if (!file || !canvasRef.current || autoScanTrigger === 0) return
     if (fileKind === 'image' && imageReady) {
       let cancelled = false
       setOcrStatus('Running local OCR...')
@@ -611,7 +649,7 @@ function AppShell() {
       void runOcr()
       return () => { cancelled = true }
     }
-  }, [file, fileKind, getOcrWorker, imageReady, pro.customRules, enabledCategories])
+  }, [file, fileKind, getOcrWorker, imageReady, pro.customRules, enabledCategories, autoScanTrigger])
 
   useEffect(() => {
     if (!file || fileKind !== 'pdf' || !canvasRef.current) return
@@ -626,6 +664,10 @@ function AppShell() {
   const loadImageFile = (incoming: File) => {
     setFile(incoming)
     setRects({})
+    setManualBoxes({})
+    setManualUndo({})
+    setManualRedo({})
+    setPointA(null)
     setOcrWordCount(0)
     setOcrLineCount(0)
     setFileKind('image')
@@ -649,6 +691,10 @@ function AppShell() {
       setFileKind('pdf')
       setPdfPage(1)
       setRects({})
+      setManualBoxes({})
+      setManualUndo({})
+      setManualRedo({})
+      setPointA(null)
     } else {
       setFileKind('text')
       const contents = await incoming.text()
@@ -801,6 +847,74 @@ function AppShell() {
     }
   }
 
+  const undoManual = () => {
+    const page = fileKind === 'pdf' ? pdfPage : 1
+    const stack = manualUndo[page] || []
+    if (!stack.length) return
+    const previous = stack[stack.length - 1]
+    const current = manualBoxes[page] || []
+    setManualUndo((history) => ({
+      ...history,
+      [page]: stack.slice(0, -1),
+    }))
+    setManualRedo((history) => ({
+      ...history,
+      [page]: [...(history[page] || []), current],
+    }))
+    setManualBoxes((boxes) => ({ ...boxes, [page]: previous }))
+    setRects((boxes) => ({
+      ...boxes,
+      [page]: [
+        ...(boxes[page] || []).filter((rect) => rect.auto),
+        ...previous,
+      ],
+    }))
+    setPointA(null)
+  }
+
+  const redoManual = () => {
+    const page = fileKind === 'pdf' ? pdfPage : 1
+    const stack = manualRedo[page] || []
+    if (!stack.length) return
+    const next = stack[stack.length - 1]
+    const current = manualBoxes[page] || []
+    setManualRedo((history) => ({
+      ...history,
+      [page]: stack.slice(0, -1),
+    }))
+    setManualUndo((history) => ({
+      ...history,
+      [page]: [...(history[page] || []), current],
+    }))
+    setManualBoxes((boxes) => ({ ...boxes, [page]: next }))
+    setRects((boxes) => ({
+      ...boxes,
+      [page]: [
+        ...(boxes[page] || []).filter((rect) => rect.auto),
+        ...next,
+      ],
+    }))
+    setPointA(null)
+  }
+
+  const clearManual = () => {
+    const page = fileKind === 'pdf' ? pdfPage : 1
+    const current = manualBoxes[page] || []
+    if (current.length) {
+      setManualUndo((history) => ({
+        ...history,
+        [page]: [...(history[page] || []), current],
+      }))
+    }
+    setManualRedo((history) => ({ ...history, [page]: [] }))
+    setManualBoxes((boxes) => ({ ...boxes, [page]: [] }))
+    setRects((boxes) => ({
+      ...boxes,
+      [page]: (boxes[page] || []).filter((rect) => rect.auto),
+    }))
+    setPointA(null)
+  }
+
   const exportFile = async () => {
     if (!file) return
     if (!isTestSampleFile && !pro.isPro && !pro.canStartFileRedaction()) {
@@ -812,6 +926,7 @@ function AppShell() {
         renderRedactedCanvas()
         await exportSanitizedImage(canvasRef.current, file.name)
       } else if (fileKind === 'pdf') {
+        renderRedactedCanvas()
         await exportSanitizedPdf(file, rects)
       } else {
         return
@@ -969,7 +1084,6 @@ function AppShell() {
                 <div className="canvas-panel">
                   <div className="canvas-toolbar">
                     <span>{file.name}</span>
-                    <span className="manual-tool">Manual blackout: drag</span>
                     {fileKind === 'pdf' && (
                       <div>
                         <button className="small-button" disabled={pdfPage <= 1} onClick={() => setPdfPage((page) => page - 1)}>Previous</button>
@@ -977,15 +1091,27 @@ function AppShell() {
                         <button className="small-button" disabled={pdfPage >= pdfPageCount} onClick={() => setPdfPage((page) => page + 1)}>Next</button>
                       </div>
                     )}
-                    <button className="small-button" onClick={() => {
-                      setRects((current) => ({ ...current, [fileKind === 'pdf' ? pdfPage : 1]: [] }))
-                      if (fileKind === 'image') {
-                        setDetectedBoxes([])
-                        const baseStatus = `Read ${ocrWordCount} words, ${ocrLineCount} lines — Auto-detected 0 sensitive items`
-                        setOcrStatus(`${baseStatus} — ${ocrText.slice(0, 120)}`)
-                      }
-                    }}>Clear boxes</button>
+                    <div className="preset-selector manual-bar-presets" role="group" aria-label="Bar height">
+                      <button className={barHeightPreset === 'small' ? 'active' : ''} onClick={() => setBarHeightPreset('small')}>Small</button>
+                      <button className={barHeightPreset === 'medium' ? 'active' : ''} onClick={() => setBarHeightPreset('medium')}>Medium</button>
+                      <button className={barHeightPreset === 'large' ? 'active' : ''} onClick={() => setBarHeightPreset('large')}>Large</button>
+                    </div>
+                    <button className="small-button" disabled={!(manualUndo[fileKind === 'pdf' ? pdfPage : 1]?.length)} onClick={undoManual}>Undo</button>
+                    <button className="small-button" disabled={!(manualRedo[fileKind === 'pdf' ? pdfPage : 1]?.length)} onClick={redoManual}>Redo</button>
+                    <button className="small-button" onClick={clearManual}>Clear Manual</button>
+                    {fileKind === 'image' && (
+                      <button className="small-button" onClick={() => setAutoScanTrigger((trigger) => trigger + 1)}>Auto-Scan Text (Optional)</button>
+                    )}
                     <button className="small-button accent" onClick={exportFile}>Export sanitized</button>
+                  </div>
+                  <div className="two-tap-hint" role="status">
+                    {pointA ? (
+                      <>
+                        Tap end point (<button type="button" onClick={() => setPointA(null)}>Cancel</button>)
+                      </>
+                    ) : (
+                      'Tap start, then tap end to black out'
+                    )}
                   </div>
                   {fileKind === 'image' && (
                     <div
@@ -998,18 +1124,10 @@ function AppShell() {
                   <div className="canvas-wrap">
                     <canvas
                       ref={canvasRef}
-                      onMouseDown={handleCanvasDown}
-                      onMouseMove={handleCanvasMove}
-                      onMouseUp={handleCanvasUp}
+                      onClick={handleCanvasClick}
                       onTouchStart={handleTouchStart}
                       onTouchMove={handleTouchMove}
                       onTouchEnd={handleTouchEnd}
-                      onMouseLeave={() => {
-                        if (dragStart) {
-                          setDragStart(null)
-                          setDragPreview(null)
-                        }
-                      }}
                     />
                   </div>
                   {fileKind === 'image' && (

@@ -103,10 +103,13 @@ button { cursor: pointer; }
 .dropzone span { font-size:12px; }
 .drop-icon { width:40px; height:40px; display:grid; place-items:center; border:1px solid #3f3f46; border-radius:50%; color:#a1a1aa; font-size:20px; }
 .canvas-panel { height:100%; display:flex; flex-direction:column; }
-.canvas-toolbar { height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px; color:#a1a1aa; font-size:12px; }
+.canvas-toolbar { min-height:44px; display:flex; align-items:center; justify-content:flex-start; flex-wrap:wrap; gap:8px; color:#a1a1aa; font-size:12px; }
 .canvas-toolbar div { display:flex; align-items:center; gap:8px; }
+.canvas-toolbar .manual-bar-presets { display:flex; }
+.two-tap-hint { min-height:28px; display:flex; align-items:center; color:#d4d4d8; font-size:12px; }
+.two-tap-hint button { border:0; background:transparent; color:#fafafa; padding:0 3px; text-decoration:underline; }
 .canvas-wrap { flex:1; min-height:400px; overflow:auto; display:flex; justify-content:center; align-items:flex-start; background:#18181b; border-radius:8px; padding:12px; }
-.canvas-wrap canvas { max-width:100%; height:auto; cursor:crosshair; touch-action:none; box-shadow:0 12px 40px rgba(0,0,0,.35); }
+.canvas-wrap canvas { max-width:100%; height:auto; cursor:crosshair; touch-action:pan-x pan-y pinch-zoom; box-shadow:0 12px 40px rgba(0,0,0,.35); }
 .ocr-status { max-width:280px; color:#a1a1aa; text-align:center; }
 .ocr-status-pill {
   align-self: flex-start;
@@ -122,7 +125,6 @@ button { cursor: pointer; }
 }
 .ocr-status-pill.ocr-error { border-color: #7f1d1d; color: #fca5a5; }
 .ocr-error { color:#f87171; font-weight:700; }
-.manual-tool { color:#d4d4d8; white-space:nowrap; }
 .ocr-text-panel { margin-top:8px; width:min(100%, 900px); background:#18181b; border:1px solid #3f3f46; border-radius:8px; }
 .ocr-text-panel summary { cursor:pointer; padding:10px 12px; color:#d4d4d8; }
 .ocr-text-panel pre { max-height:220px; overflow:auto; margin:0; padding:12px; border-top:1px solid #3f3f46; white-space:pre-wrap; color:#a1a1aa; }
