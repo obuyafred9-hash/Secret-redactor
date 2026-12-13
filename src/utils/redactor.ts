@@ -238,6 +238,8 @@ export function detectSecrets(
   return sorted.filter((match, index) => index === 0 || match.start >= sorted[index - 1].end)
 }
 
+export const detectSensitiveData = detectSecrets
+
 export function redactText(text: string, matches: RedactionMatch[]): string {
   let output = ''
   let cursor = 0

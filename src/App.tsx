@@ -3,6 +3,7 @@ import { createWorker, PSM } from 'tesseract.js'
 import { ProProvider, usePro } from './context/ProContext'
 import {
   detectSecrets,
+  detectSensitiveData,
   redactText,
   STANDARD_CATEGORIES,
   STRICT_CATEGORIES,
@@ -66,40 +67,20 @@ function unionBboxes(bboxes: OcrBbox[], scaleX: number, scaleY: number): CanvasR
   const y0 = Math.min(...bboxes.map((bbox) => bbox.y0)) * scaleY
   const x1 = Math.max(...bboxes.map((bbox) => bbox.x1)) * scaleX
   const y1 = Math.max(...bboxes.map((bbox) => bbox.y1)) * scaleY
-  const padding = 2
   return {
-    x: Math.max(0, x0 - padding),
-    y: Math.max(0, y0 - padding),
-    width: Math.max(1, x1 - x0 + padding * 2),
-    height: Math.max(1, y1 - y0 + padding * 2),
+    x: Math.max(0, x0),
+    y: Math.max(0, y0),
+    width: Math.max(1, x1 - x0),
+    height: Math.max(1, y1 - y0),
     auto: true,
   }
 }
 
-function rectForOcrMatch(match: RedactionMatch, line: OcrLine, scaleX: number, scaleY: number) {
-  const lineText = line.text
-  const matchIndex = lineText.toLowerCase().indexOf(match.value.toLowerCase())
-  if (matchIndex >= 0) {
-    const matchEnd = matchIndex + match.value.length
-    let cursor = 0
-    const overlapping: OcrBbox[] = []
-    for (const word of line.words) {
-      const start = cursor
-      const end = start + word.text.length
-      if (end > matchIndex && start < matchEnd) overlapping.push(word.bbox)
-      cursor = end + 1
-      if (cursor > matchEnd) break
-    }
-    if (overlapping.length) return unionBboxes(overlapping, scaleX, scaleY)
+function drawBlackBoxes(ctx: CanvasRenderingContext2D, rects: CanvasRect[]) {
+  ctx.fillStyle = '#000000'
+  for (const rect of rects) {
+    if (rect.enabled !== false) ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
   }
-
-  const normalizedMatch = match.value.replace(/\s+/g, '').toLowerCase()
-  const matchingWords = line.words.filter((word) => {
-    const normalizedWord = word.text.replace(/\s+/g, '').toLowerCase()
-    return normalizedWord.length >= 3 &&
-      (normalizedMatch.includes(normalizedWord) || normalizedWord.includes(normalizedMatch))
-  })
-  return matchingWords.length ? unionBboxes(matchingWords.map((word) => word.bbox), scaleX, scaleY) : null
 }
 
 function AppShell() {
@@ -122,6 +103,7 @@ function AppShell() {
   const [purchaseMessage, setPurchaseMessage] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
   const [ocrText, setOcrText] = useState('')
+  const [detectedBoxes, setDetectedBoxes] = useState<CanvasRect[]>([])
   const [imageReady, setImageReady] = useState(false)
   const [preset, setPreset] = useState<SensitivityPreset>('standard')
   const [enabledCategories, setEnabledCategories] = useState<SensitiveCategory[]>(STANDARD_CATEGORIES)
@@ -221,10 +203,7 @@ function AppShell() {
       const ctx = canvas.getContext('2d')
       if (!ctx) return
       ctx.drawImage(img, 0, 0)
-      ctx.fillStyle = '#000000'
-      for (const rect of rects[1] || []) {
-        ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
-      }
+      drawBlackBoxes(ctx, rects[1] || [])
       if (dragPreview) {
         ctx.fillRect(dragPreview.x, dragPreview.y, dragPreview.width, dragPreview.height)
       }
@@ -356,6 +335,7 @@ function AppShell() {
       setOcrStatus('Running local OCR...')
       setOcrText('')
       setMatches([])
+      setDetectedBoxes([])
       ocrMatchRectsRef.current = new Map()
       setRects((current) => ({ ...current, 1: (current[1] || []).filter((rect) => !rect.auto) }))
 
@@ -394,41 +374,79 @@ function AppShell() {
           const scaleY = img.naturalHeight / scaledHeight
           const discovered: RedactionMatch[] = []
           const rectMap = new Map<string, CanvasRect[]>()
+          const autoBoxes: CanvasRect[] = []
+          const boxKeys = new Set<string>()
+
+          const addDetectedBox = (rect: CanvasRect | null, label: string, matchId: string) => {
+            if (!rect) return
+            const exactRect = { ...rect, label, enabled: true }
+            const key = `${exactRect.x}:${exactRect.y}:${exactRect.width}:${exactRect.height}`
+            if (!boxKeys.has(key)) {
+              boxKeys.add(key)
+              autoBoxes.push(exactRect)
+            } else {
+              const existing = autoBoxes.find((box) =>
+                `${box.x}:${box.y}:${box.width}:${box.height}` === key)
+              if (existing) rectMap.set(matchId, [existing])
+              return
+            }
+            rectMap.set(matchId, [exactRect])
+          }
 
           lines.forEach((line, lineIndex) => {
-            const lineMatches = detectSecrets(line.text, pro.customRules, enabledCategories)
+            const lineMatches = detectSensitiveData(line.text, pro.customRules, enabledCategories)
+
             for (const match of lineMatches) {
               const id = `ocr-line-${lineIndex}-${match.id}`
-              const rect = rectForOcrMatch(match, line, scaleX, scaleY)
-              if (rect) {
-                rectMap.set(id, [rect])
-                discovered.push({ ...match, id })
+              discovered.push({ ...match, id })
+
+              const normalizedMatch = match.value.replace(/\s+/g, '').toLowerCase()
+              const normalizedLine = line.text.replace(/\s+/g, '').toLowerCase()
+              const spansEntireLine = normalizedMatch === normalizedLine ||
+                (normalizedLine.length >= 20 && normalizedMatch.includes(normalizedLine))
+              const matchingWordBboxes = line.words
+                .filter((word) => {
+                  const normalizedWord = word.text.replace(/\s+/g, '').toLowerCase()
+                  return normalizedWord.length >= 3 &&
+                    (normalizedMatch.includes(normalizedWord) || normalizedWord.includes(normalizedMatch))
+                })
+                .map((word) => word.bbox)
+
+              if (spansEntireLine) {
+                addDetectedBox(unionBboxes([line.bbox], scaleX, scaleY), match.type, id)
+              } else if (matchingWordBboxes.length) {
+                addDetectedBox(unionBboxes(matchingWordBboxes, scaleX, scaleY), match.type, id)
+              } else {
+                addDetectedBox(unionBboxes([line.bbox], scaleX, scaleY), match.type, id)
               }
             }
 
             line.words.forEach((word, wordIndex) => {
-              const wordMatches = detectSecrets(word.text, pro.customRules, enabledCategories)
+              const wordMatches = detectSensitiveData(word.text, pro.customRules, enabledCategories)
+              if (!wordMatches.length) return
+
+              const label = wordMatches.map((match) => match.type).join(', ')
               for (const match of wordMatches) {
                 const id = `ocr-word-${lineIndex}-${wordIndex}-${match.id}`
-                const rect = unionBboxes([word.bbox], scaleX, scaleY)
-                if (rect) {
-                  rectMap.set(id, [rect])
+                addDetectedBox(unionBboxes([word.bbox], scaleX, scaleY), label, id)
+                if (!discovered.some((item) => item.id === id)) {
                   discovered.push({ ...match, id })
                 }
               }
             })
+
           })
 
           ocrMatchRectsRef.current = rectMap
           setMatches(discovered)
+          setDetectedBoxes(autoBoxes)
           setRects((current) => {
             const manualRects = (current[1] || []).filter((rect) => !rect.auto)
-            const autoRects = discovered.flatMap((match) => rectMap.get(match.id) || [])
-            return { ...current, 1: [...manualRects, ...autoRects] }
+            return { ...current, 1: [...manualRects, ...autoBoxes] }
           })
-          setOcrStatus(discovered.length
-            ? `Found ${discovered.length} sensitive item${discovered.length === 1 ? '' : 's'}`
-            : 'OCR complete — no sensitive text detected')
+          setOcrStatus(autoBoxes.length
+            ? `Auto-detected ${autoBoxes.length} sensitive items`
+            : `0 items matched — OCR read: ${page.text.slice(0, 60)}`)
         } catch (error) {
           if (!cancelled) {
             const detail = error instanceof Error ? error.message : 'Unknown Tesseract error'
@@ -711,14 +729,6 @@ function AppShell() {
                 <div className="canvas-panel">
                   <div className="canvas-toolbar">
                     <span>{file.name}</span>
-                    {fileKind === 'image' && (
-                      <span
-                        className={ocrStatus.startsWith('OCR error') ? 'ocr-status ocr-error' : 'ocr-status'}
-                        role={ocrStatus.startsWith('OCR error') ? 'alert' : 'status'}
-                      >
-                        {ocrStatus}
-                      </span>
-                    )}
                     <span className="manual-tool">Manual blackout: drag</span>
                     {fileKind === 'pdf' && (
                       <div>
@@ -727,9 +737,23 @@ function AppShell() {
                         <button className="small-button" disabled={pdfPage >= pdfPageCount} onClick={() => setPdfPage((page) => page + 1)}>Next</button>
                       </div>
                     )}
-                    <button className="small-button" onClick={() => setRects((current) => ({ ...current, [fileKind === 'pdf' ? pdfPage : 1]: [] }))}>Clear boxes</button>
+                    <button className="small-button" onClick={() => {
+                      setRects((current) => ({ ...current, [fileKind === 'pdf' ? pdfPage : 1]: [] }))
+                      if (fileKind === 'image') {
+                        setDetectedBoxes([])
+                        setOcrStatus(`0 items matched — OCR read: ${ocrText.slice(0, 60)}`)
+                      }
+                    }}>Clear boxes</button>
                     <button className="small-button accent" onClick={exportFile}>Export sanitized</button>
                   </div>
+                  {fileKind === 'image' && (
+                    <div
+                      className={ocrStatus.startsWith('OCR error') ? 'ocr-status-pill ocr-error' : 'ocr-status-pill'}
+                      role={ocrStatus.startsWith('OCR error') ? 'alert' : 'status'}
+                    >
+                      {ocrStatus || 'Running local OCR...'}
+                    </div>
+                  )}
                   <div className="canvas-wrap">
                     <canvas
                       ref={canvasRef}

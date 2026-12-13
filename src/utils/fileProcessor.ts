@@ -13,6 +13,8 @@ export interface CanvasRect {
   height: number
   page?: number
   auto?: boolean
+  label?: string
+  enabled?: boolean
 }
 
 export async function exportSanitizedImage(canvas: HTMLCanvasElement, originalName: string) {
