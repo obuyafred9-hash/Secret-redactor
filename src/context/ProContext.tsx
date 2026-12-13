@@ -3,29 +3,30 @@ import type { CustomRule } from '../utils/redactor'
 
 interface ProContextValue {
   isPro: boolean
-  fileCountToday: number
+  hasUsedFreeFileTrial: boolean
   customRules: CustomRule[]
   activatePro: (token: string) => void
   deactivatePro: () => void
+  canStartFileRedaction: () => boolean
   consumeFileRedaction: () => boolean
   setCustomRules: (rules: CustomRule[]) => void
 }
 
 const ProContext = createContext<ProContextValue | null>(null)
 const PRO_KEY = 'secret-redactor-pro'
-const COUNT_KEY = 'secret-redactor-file-count'
+const FREE_FILE_TRIAL_KEY = 'hasUsedFreeFileTrial'
 const RULES_KEY = 'secret-redactor-custom-rules'
 
-function todayKey() {
-  return new Date().toISOString().slice(0, 10)
+function readFreeFileTrialUsed() {
+  if (localStorage.getItem(FREE_FILE_TRIAL_KEY) === null) {
+    localStorage.setItem(FREE_FILE_TRIAL_KEY, 'false')
+  }
+  return localStorage.getItem(FREE_FILE_TRIAL_KEY) === 'true'
 }
 
 export function ProProvider({ children }: { children: ReactNode }) {
   const [isPro, setIsPro] = useState(() => localStorage.getItem(PRO_KEY) !== null)
-  const [fileCountToday, setFileCountToday] = useState(() => {
-    const stored = JSON.parse(localStorage.getItem(COUNT_KEY) || '{}') as Record<string, number>
-    return stored[todayKey()] || 0
-  })
+  const [hasUsedFreeFileTrial, setHasUsedFreeFileTrial] = useState(readFreeFileTrialUsed)
   const [customRules, setRules] = useState<CustomRule[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(RULES_KEY) || '[]') as CustomRule[]
@@ -36,6 +37,11 @@ export function ProProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setIsPro(localStorage.getItem(PRO_KEY) !== null)
+    if (localStorage.getItem(FREE_FILE_TRIAL_KEY) === null) {
+      localStorage.setItem(FREE_FILE_TRIAL_KEY, 'false')
+    }
+    setHasUsedFreeFileTrial(localStorage.getItem(FREE_FILE_TRIAL_KEY) === 'true')
+    localStorage.removeItem('secret-redactor-file-count')
   }, [])
 
   const activatePro = (token: string) => {
@@ -48,14 +54,16 @@ export function ProProvider({ children }: { children: ReactNode }) {
     setIsPro(false)
   }
 
+  const canStartFileRedaction = () => {
+    if (isPro || localStorage.getItem(PRO_KEY) !== null) return true
+    return localStorage.getItem(FREE_FILE_TRIAL_KEY) !== 'true'
+  }
+
   const consumeFileRedaction = () => {
-    if (isPro) return true
-    if (fileCountToday >= 2) return false
-    const stored = JSON.parse(localStorage.getItem(COUNT_KEY) || '{}') as Record<string, number>
-    const next = (stored[todayKey()] || 0) + 1
-    stored[todayKey()] = next
-    localStorage.setItem(COUNT_KEY, JSON.stringify(stored))
-    setFileCountToday(next)
+    if (isPro || localStorage.getItem(PRO_KEY) !== null) return true
+    if (localStorage.getItem(FREE_FILE_TRIAL_KEY) === 'true') return false
+    localStorage.setItem(FREE_FILE_TRIAL_KEY, 'true')
+    setHasUsedFreeFileTrial(true)
     return true
   }
 
@@ -66,13 +74,14 @@ export function ProProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({
     isPro,
-    fileCountToday,
+    hasUsedFreeFileTrial,
     customRules,
     activatePro,
     deactivatePro,
+    canStartFileRedaction,
     consumeFileRedaction,
     setCustomRules,
-  }), [isPro, fileCountToday, customRules])
+  }), [isPro, hasUsedFreeFileTrial, customRules])
 
   return <ProContext.Provider value={value}>{children}</ProContext.Provider>
 }

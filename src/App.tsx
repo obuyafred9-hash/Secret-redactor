@@ -240,6 +240,7 @@ function AppShell() {
   const [ocrWordCount, setOcrWordCount] = useState(0)
   const [ocrLineCount, setOcrLineCount] = useState(0)
   const [detectedBoxes, setDetectedBoxes] = useState<CanvasRect[]>([])
+  const [isTestSampleFile, setIsTestSampleFile] = useState(false)
   const [imageReady, setImageReady] = useState(false)
   const [preset, setPreset] = useState<SensitivityPreset>('standard')
   const [enabledCategories, setEnabledCategories] = useState<SensitiveCategory[]>(STANDARD_CATEGORIES)
@@ -630,13 +631,18 @@ function AppShell() {
     setFileKind('image')
   }
 
-  const processFile = async (incoming: File) => {
-    if (!pro.consumeFileRedaction()) {
+  const processFile = async (incoming: File, isTestSample = false) => {
+    const extension = incoming.name.split('.').pop()?.toLowerCase()
+    const isImageOrPdf =
+      incoming.type.startsWith('image/') ||
+      incoming.type === 'application/pdf' ||
+      ['png', 'jpg', 'jpeg', 'webp', 'pdf'].includes(extension || '')
+    setIsTestSampleFile(isTestSample)
+    if (isImageOrPdf && !isTestSample && !pro.canStartFileRedaction()) {
       setPricingOpen(true)
       return
     }
     setFile(incoming)
-    const extension = incoming.name.split('.').pop()?.toLowerCase()
     if (incoming.type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp'].includes(extension || '')) {
       loadImageFile(incoming)
     } else if (incoming.type === 'application/pdf' || extension === 'pdf') {
@@ -677,21 +683,20 @@ function AppShell() {
         setOcrStatus('OCR error: Could not generate test sample')
         return
       }
-      void processFile(new File([blob], 'test-sample.png', { type: 'image/png' }))
+      void processFile(new File([blob], 'test-sample.png', { type: 'image/png' }), true)
     }, 'image/png')
   }
 
   const handleDropFiles = async (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     const files = Array.from(event.dataTransfer.files)
-    if (files.length > 1 && !pro.isPro) {
+    const textFiles = files.filter((item) => /\.(txt|log|json|csv|env)$/i.test(item.name))
+    const restrictedFiles = files.filter((item) => !textFiles.includes(item))
+    if (restrictedFiles.length > 0 && !pro.isPro && !pro.canStartFileRedaction()) {
       setPricingOpen(true)
       return
     }
-    if (files.length > 1 && pro.isPro) {
-      const textFiles = files.filter((item) =>
-        /\.(txt|log|json|csv|env)$/i.test(item.name),
-      )
+    if (files.length > 1) {
       if (textFiles.length) {
         const contents = await Promise.all(textFiles.map((item) => item.text()))
         setText(contents.join('\n\n--- Next file ---\n\n'))
@@ -699,7 +704,11 @@ function AppShell() {
         setFileKind('text')
         setFile(null)
       }
-      for (const item of files.filter((fileItem) => !textFiles.includes(fileItem))) {
+      if (restrictedFiles.length > 1 && !pro.isPro) {
+        setPricingOpen(true)
+        return
+      }
+      for (const item of restrictedFiles) {
         await processFile(item)
       }
       return
@@ -794,11 +803,22 @@ function AppShell() {
 
   const exportFile = async () => {
     if (!file) return
-    if (fileKind === 'image' && canvasRef.current) {
-      renderRedactedCanvas()
-      await exportSanitizedImage(canvasRef.current, file.name)
-    } else if (fileKind === 'pdf') {
-      await exportSanitizedPdf(file, rects)
+    if (!isTestSampleFile && !pro.isPro && !pro.canStartFileRedaction()) {
+      setPricingOpen(true)
+      return
+    }
+    try {
+      if (fileKind === 'image' && canvasRef.current) {
+        renderRedactedCanvas()
+        await exportSanitizedImage(canvasRef.current, file.name)
+      } else if (fileKind === 'pdf') {
+        await exportSanitizedPdf(file, rects)
+      } else {
+        return
+      }
+      if (!isTestSampleFile) pro.consumeFileRedaction()
+    } catch (error) {
+      setOcrStatus(error instanceof Error ? `Export error: ${error.message}` : 'Export error')
     }
   }
 
@@ -1014,7 +1034,7 @@ function AppShell() {
         <aside className="sidebar">
           <div className="sidebar-heading">
             <div><span>Detected</span><strong>{matches.filter((match) => match.enabled).length}</strong></div>
-            <span className="usage">{pro.isPro ? 'Unlimited' : `${Math.max(0, 2 - pro.fileCountToday)} file uses left`}</span>
+            <span className="usage">{pro.isPro ? 'Unlimited' : (pro.hasUsedFreeFileTrial ? 'Free file used' : '1 free file export left')}</span>
           </div>
           <div className="match-list">
             {matches.length === 0 ? (
