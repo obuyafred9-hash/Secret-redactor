@@ -61,6 +61,100 @@ interface OcrBlock {
   paragraphs?: Array<{ lines?: OcrLine[] }>
 }
 
+interface OcrResultData {
+  text?: string
+  blocks?: OcrBlock[] | null
+  lines?: OcrLine[]
+  words?: OcrWord[]
+}
+
+function normalizedBbox(bbox: Partial<OcrBbox> | null | undefined): OcrBbox | null {
+  if (!bbox || [bbox.x0, bbox.y0, bbox.x1, bbox.y1].some((value) => typeof value !== 'number')) return null
+  return bbox as OcrBbox
+}
+
+function collectOcrLines(data: OcrResultData): { lines: OcrLine[]; words: OcrWord[] } {
+  const lines: OcrLine[] = []
+  const words: OcrWord[] = []
+
+  for (const block of data.blocks || []) {
+    for (const paragraph of block.paragraphs || []) {
+      for (const line of paragraph.lines || []) {
+        const lineWords = (line.words || [])
+          .map((word) => ({ ...word, bbox: normalizedBbox(word.bbox) }))
+          .filter((word): word is OcrWord => word.bbox !== null)
+        const lineBbox = normalizedBbox(line.bbox)
+        if (!lineBbox && lineWords.length === 0) continue
+        lines.push({
+          text: line.text || lineWords.map((word) => word.text).join(' '),
+          bbox: lineBbox || unionRawBboxes(lineWords.map((word) => word.bbox)) as OcrBbox,
+          words: lineWords,
+        })
+        words.push(...lineWords)
+      }
+    }
+  }
+
+  if (!lines.length) {
+    for (const line of data.lines || []) {
+      const lineWords = (line.words || [])
+        .map((word) => ({ ...word, bbox: normalizedBbox(word.bbox) }))
+        .filter((word): word is OcrWord => word.bbox !== null)
+      const lineBbox = normalizedBbox(line.bbox)
+      if (!lineBbox && lineWords.length === 0) continue
+      lines.push({
+        text: line.text || lineWords.map((word) => word.text).join(' '),
+        bbox: lineBbox || unionRawBboxes(lineWords.map((word) => word.bbox)) as OcrBbox,
+        words: lineWords,
+      })
+      words.push(...lineWords)
+    }
+  }
+
+  if (!words.length && data.words?.length) {
+    const fallbackWords = data.words
+      .map((word) => ({ ...word, bbox: normalizedBbox(word.bbox) }))
+      .filter((word): word is OcrWord => word.bbox !== null)
+
+    fallbackWords.sort((a, b) => (a.bbox.y0 - b.bbox.y0) || (a.bbox.x0 - b.bbox.x0))
+    const grouped: OcrWord[][] = []
+    for (const word of fallbackWords) {
+      const current = grouped[grouped.length - 1]
+      if (!current) {
+        grouped.push([word])
+        continue
+      }
+      const previousY = current.reduce((sum, item) => sum + (item.bbox.y0 + item.bbox.y1) / 2, 0) / current.length
+      const wordY = (word.bbox.y0 + word.bbox.y1) / 2
+      const height = word.bbox.y1 - word.bbox.y0
+      if (Math.abs(wordY - previousY) <= Math.max(12, height * 0.75)) current.push(word)
+      else grouped.push([word])
+    }
+
+    for (const group of grouped) {
+      group.sort((a, b) => a.bbox.x0 - b.bbox.x0)
+      const bbox = unionRawBboxes(group.map((word) => word.bbox))
+      if (bbox) lines.push({ text: group.map((word) => word.text).join(' '), bbox, words: group })
+    }
+    words.push(...fallbackWords)
+  }
+
+  return {
+    lines,
+    words: words.length ? words : (data.words || []).filter((word) => Boolean(normalizedBbox(word.bbox))),
+  }
+}
+
+function unionRawBboxes(bboxes: OcrBbox[]): OcrBbox | null {
+  if (!bboxes.length) return null
+  return {
+    x0: Math.min(...bboxes.map((bbox) => bbox.x0)),
+    y0: Math.min(...bboxes.map((bbox) => bbox.y0)),
+    x1: Math.max(...bboxes.map((bbox) => bbox.x1)),
+    y1: Math.max(...bboxes.map((bbox) => bbox.y1)),
+  }
+}
+
 function unionBboxes(bboxes: OcrBbox[], scaleX: number, scaleY: number): CanvasRect | null {
   if (!bboxes.length) return null
   const x0 = Math.min(...bboxes.map((bbox) => bbox.x0)) * scaleX
@@ -103,6 +197,8 @@ function AppShell() {
   const [purchaseMessage, setPurchaseMessage] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
   const [ocrText, setOcrText] = useState('')
+  const [ocrWordCount, setOcrWordCount] = useState(0)
+  const [ocrLineCount, setOcrLineCount] = useState(0)
   const [detectedBoxes, setDetectedBoxes] = useState<CanvasRect[]>([])
   const [imageReady, setImageReady] = useState(false)
   const [preset, setPreset] = useState<SensitivityPreset>('standard')
@@ -358,17 +454,16 @@ function AppShell() {
           const worker = await getOcrWorker()
           if (cancelled) return
           setOcrStatus('Scanning text: 0%')
-          const result = await worker.recognize(ocrCanvas)
+          const result = await worker.recognize(ocrCanvas, {}, { blocks: true, text: true })
           if (cancelled) return
 
-          const page = result.data as unknown as { text: string; blocks: OcrBlock[] | null }
-          setOcrText(page.text)
-          const lines: OcrLine[] = []
-          for (const block of page.blocks || []) {
-            for (const paragraph of block.paragraphs || []) {
-              for (const line of paragraph.lines || []) lines.push(line)
-            }
-          }
+          const page = result.data as unknown as OcrResultData
+          const rawText = page.text || ''
+          setOcrText(rawText)
+          const { lines, words } = collectOcrLines(page)
+          setOcrWordCount(words.length)
+          setOcrLineCount(lines.length)
+          console.info('[OCR] Extracted', { words: words.length, lines: lines.length, textPreview: rawText.slice(0, 120) })
 
           const scaleX = img.naturalWidth / scaledWidth
           const scaleY = img.naturalHeight / scaledHeight
@@ -444,9 +539,10 @@ function AppShell() {
             const manualRects = (current[1] || []).filter((rect) => !rect.auto)
             return { ...current, 1: [...manualRects, ...autoBoxes] }
           })
-          setOcrStatus(autoBoxes.length
-            ? `Auto-detected ${autoBoxes.length} sensitive items`
-            : `0 items matched — OCR read: ${page.text.slice(0, 60)}`)
+          const baseStatus = `Read ${words.length} words, ${lines.length} lines — Auto-detected ${autoBoxes.length} sensitive items`
+          setOcrStatus(autoBoxes.length === 0
+            ? `${baseStatus} — ${rawText.slice(0, 120)}`
+            : baseStatus)
         } catch (error) {
           if (!cancelled) {
             const detail = error instanceof Error ? error.message : 'Unknown Tesseract error'
@@ -470,6 +566,14 @@ function AppShell() {
     })
   }, [file, fileKind, pdfPage, pro.customRules, enabledCategories, renderRedactedCanvas])
 
+  const loadImageFile = (incoming: File) => {
+    setFile(incoming)
+    setRects({})
+    setOcrWordCount(0)
+    setOcrLineCount(0)
+    setFileKind('image')
+  }
+
   const processFile = async (incoming: File) => {
     if (!pro.consumeFileRedaction()) {
       setPricingOpen(true)
@@ -478,8 +582,7 @@ function AppShell() {
     setFile(incoming)
     const extension = incoming.name.split('.').pop()?.toLowerCase()
     if (incoming.type.startsWith('image/') || ['png', 'jpg', 'jpeg'].includes(extension || '')) {
-      setRects({})
-      setFileKind('image')
+      loadImageFile(incoming)
     } else if (incoming.type === 'application/pdf' || extension === 'pdf') {
       setFileKind('pdf')
       setPdfPage(1)
@@ -490,6 +593,34 @@ function AppShell() {
       setText(contents)
       setInputMode('text')
     }
+  }
+
+  const runTestSample = () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 900
+    canvas.height = 360
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      setOcrStatus('OCR error: Test sample canvas is unavailable')
+      return
+    }
+
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillStyle = '#111111'
+    ctx.font = '34px Arial'
+    ctx.textBaseline = 'top'
+    ctx.fillText('Email: test@example.com', 40, 50)
+    ctx.fillText('Key: sk_live_9876543210abcdef123456', 40, 150)
+    ctx.fillText('Phone: +1-555-234-5678', 40, 250)
+
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setOcrStatus('OCR error: Could not generate test sample')
+        return
+      }
+      loadImageFile(new File([blob], 'test-sample.png', { type: 'image/png' }))
+    }, 'image/png')
   }
 
   const handleDropFiles = async (event: DragEvent<HTMLDivElement>) => {
@@ -705,6 +836,21 @@ function AppShell() {
             </div>
           ) : (
             <div className="file-layout">
+              <div className="file-actions">
+                <input
+                  id="upload-image"
+                  className="file-upload-input"
+                  type="file"
+                  accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                  onChange={(event) => {
+                    const incoming = event.target.files?.[0]
+                    if (incoming) void processFile(incoming)
+                    event.target.value = ''
+                  }}
+                />
+                <label className="upload-image-button" htmlFor="upload-image">Upload Image</label>
+                <button className="small-button accent" type="button" onClick={runTestSample}>Test Sample</button>
+              </div>
               <div
                 className="dropzone"
                 onDragOver={(event) => event.preventDefault()}
@@ -741,7 +887,8 @@ function AppShell() {
                       setRects((current) => ({ ...current, [fileKind === 'pdf' ? pdfPage : 1]: [] }))
                       if (fileKind === 'image') {
                         setDetectedBoxes([])
-                        setOcrStatus(`0 items matched — OCR read: ${ocrText.slice(0, 60)}`)
+                        const baseStatus = `Read ${ocrWordCount} words, ${ocrLineCount} lines — Auto-detected 0 sensitive items`
+                        setOcrStatus(`${baseStatus} — ${ocrText.slice(0, 120)}`)
                       }
                     }}>Clear boxes</button>
                     <button className="small-button accent" onClick={exportFile}>Export sanitized</button>

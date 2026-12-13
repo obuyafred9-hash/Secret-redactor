@@ -86,6 +86,13 @@ button { cursor: pointer; }
 .small-button.accent { background:#fafafa; color:#18181b; border-color:#fafafa; }
 
 .file-layout { flex:1; min-height:0; overflow:auto; padding:16px; background:#0c0c0f; }
+.file-actions { height:42px; display:flex; align-items:center; gap:8px; }
+.file-upload-input { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+.upload-image-button {
+  height:34px; display:inline-flex; align-items:center; border:1px solid #3f3f46;
+  border-radius:7px; background:#18181b; color:#d4d4d8; padding:0 12px;
+  font-size:12px; cursor:pointer;
+}
 .dropzone {
   min-height:160px; height:calc(100% - 20px); border:1px dashed #3f3f46; border-radius:10px;
   display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative;
