@@ -823,9 +823,9 @@ function AppShell() {
     const handler = window.PaystackPop.setup({
       key: publicKey,
       email,
-      amount: 900 * 100,
-      currency: 'USD',
-      ref: `SECRET_RED_${Date.now()}`,
+      amount: 117200,
+      currency: 'KES',
+      ref: `REDACT_${Date.now()}`,
       callback: async (response) => {
         await verifyReference(response.reference)
       },
@@ -842,9 +842,11 @@ function AppShell() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reference }),
       })
-      const result = await response.json() as { token?: string; error?: string }
-      if (!response.ok || !result.token) throw new Error(result.error || 'Verification failed')
-      pro.activatePro(result.token)
+      const result = await response.json() as { verified?: boolean; reference?: string; error?: string }
+      if (!response.ok || !result.verified || !result.reference) {
+        throw new Error(result.error || 'Verification failed')
+      }
+      pro.activatePro(result.reference)
       setPurchaseMessage('Pro unlocked on this browser.')
     } catch (error) {
       setPurchaseMessage(error instanceof Error ? error.message : 'Verification failed')
@@ -1166,7 +1168,7 @@ function AppShell() {
             <button className="modal-close" onClick={() => setPricingOpen(false)}>×</button>
             <div className="plan-badge">Lifetime unlock</div>
             <h2>Upgrade to Secret Redactor Pro</h2>
-            <p className="plan-price">$9 <span>USD — one time</span></p>
+            <p className="plan-price">KES 1,172 <span>— one time</span></p>
             <p className="currency-note">Paystack may display or convert to your local currency at checkout.</p>
             <ul>
               <li>Unlimited file redactions</li>

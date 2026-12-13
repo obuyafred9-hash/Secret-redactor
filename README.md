@@ -25,26 +25,22 @@ cp .env.example .env
 
 Set `VITE_PAYSTACK_PUBLIC_KEY` to a Paystack public key. This value is safe and expected to be visible in browser code.
 
-## Cloudflare Pages deployment
+## Cloudflare Workers deployment
 
 1. Push this repository to GitHub.
-2. Create a Cloudflare Pages project and connect the repository.
+2. Create a Cloudflare Workers project and connect the repository.
 3. Use build command `npm run build`.
-4. Set build output directory `dist`.
-5. Add server-side environment variables in **Cloudflare Pages > Settings > Environment variables**:
-   - `PAYSTACK_SECRET_KEY`: your Paystack secret key.
-   - `PRO_ACTIVATION_SIGNING_KEY`: a random HMAC signing secret.
-6. Deploy.
-
-The verification endpoint is `functions/api/verify-paystack.ts`. It calls Paystack's server-side verification API and creates an opaque signed activation token. It is only reachable through Pages Functions and does not expose the secret key.
-
-Generate a signing secret:
+4. Set the build output directory to `dist`.
+5. Add `PAYSTACK_SECRET_KEY` as a Worker secret:
 
 ```bash
-openssl rand -hex 32
+npx wrangler secret put PAYSTACK_SECRET_KEY
 ```
+6. Deploy.
 
-Never prefix `PAYSTACK_SECRET_KEY` or `PRO_ACTIVATION_SIGNING_KEY` with `VITE_`.
+The verification endpoint is `src/worker.ts` at `/api/verify-paystack`. It calls Paystack's server-side verification API and does not expose the secret key.
+
+Never prefix `PAYSTACK_SECRET_KEY` with `VITE_`.
 
 ## Freemium behavior
 
@@ -60,4 +56,5 @@ Never prefix `PAYSTACK_SECRET_KEY` or `PRO_ACTIVATION_SIGNING_KEY` with `VITE_`.
 npm run dev
 npm run build
 npm run preview
+npm run deploy
 ```

@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "secret-redactor",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-13",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  }
+}
