@@ -6,11 +6,8 @@ import {
   detectSensitiveData,
   redactText,
   STANDARD_CATEGORIES,
-  STRICT_CATEGORIES,
   type CustomRule,
   type RedactionMatch,
-  type SensitiveCategory,
-  type SensitivityPreset,
 } from './utils/redactor'
 import {
   exportSanitizedImage,
@@ -246,9 +243,9 @@ function AppShell() {
   const [detectedBoxes, setDetectedBoxes] = useState<CanvasRect[]>([])
   const [isTestSampleFile, setIsTestSampleFile] = useState(false)
   const [imageReady, setImageReady] = useState(false)
-  const [preset, setPreset] = useState<SensitivityPreset>('standard')
-  const [enabledCategories, setEnabledCategories] = useState<SensitiveCategory[]>(STANDARD_CATEGORIES)
-  const [showCustomCategories, setShowCustomCategories] = useState(false)
+  const [twoTapHintVisible, setTwoTapHintVisible] = useState(
+    () => localStorage.getItem('hasSeenTwoTapHint') !== 'true',
+  )
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const ocrMatchRectsRef = useRef<Map<string, CanvasRect[]>>(new Map())
@@ -296,8 +293,15 @@ function AppShell() {
   }, [getOcrWorker])
 
   useEffect(() => {
-    setMatches(detectSecrets(text, pro.customRules, enabledCategories))
-  }, [text, pro.customRules, enabledCategories])
+    setMatches(detectSecrets(text, pro.customRules, STANDARD_CATEGORIES))
+  }, [text, pro.customRules])
+
+  useEffect(() => {
+    const hasManualBox = Object.values(manualBoxes).some((boxes) => boxes.length > 0)
+    if (!hasManualBox) return
+    setTwoTapHintVisible(false)
+    localStorage.setItem('hasSeenTwoTapHint', 'true')
+  }, [manualBoxes])
 
   const output = redactText(text, matches)
 
@@ -583,7 +587,7 @@ function AppShell() {
           }
 
           lines.forEach((line, lineIndex) => {
-            const lineMatches = detectSensitiveData(line.text, pro.customRules, enabledCategories)
+            const lineMatches = detectSensitiveData(line.text, pro.customRules, STANDARD_CATEGORIES)
 
             for (const match of lineMatches) {
               const id = `ocr-line-${lineIndex}-${match.id}`
@@ -611,7 +615,7 @@ function AppShell() {
             }
 
             line.words.forEach((word, wordIndex) => {
-              const wordMatches = detectSensitiveData(word.text, pro.customRules, enabledCategories)
+              const wordMatches = detectSensitiveData(word.text, pro.customRules, STANDARD_CATEGORIES)
               if (!wordMatches.length) return
 
               const label = wordMatches.map((match) => match.type).join(', ')
@@ -649,17 +653,17 @@ function AppShell() {
       void runOcr()
       return () => { cancelled = true }
     }
-  }, [file, fileKind, getOcrWorker, imageReady, pro.customRules, enabledCategories, autoScanTrigger])
+  }, [file, fileKind, getOcrWorker, imageReady, pro.customRules, autoScanTrigger])
 
   useEffect(() => {
     if (!file || fileKind !== 'pdf' || !canvasRef.current) return
     renderPdfPage(file, pdfPage, canvasRef.current).then((result) => {
       setPdfPageCount(result.pageCount)
       setPdfText(result.text)
-      setMatches(detectSecrets(result.text, pro.customRules, enabledCategories))
+      setMatches([])
       renderRedactedCanvas()
     })
-  }, [file, fileKind, pdfPage, pro.customRules, enabledCategories, renderRedactedCanvas])
+  }, [file, fileKind, pdfPage, renderRedactedCanvas])
 
   const loadImageFile = (incoming: File) => {
     setFile(incoming)
@@ -953,31 +957,15 @@ function AppShell() {
     ])
   }
 
-  const selectPreset = (nextPreset: SensitivityPreset) => {
-    setPreset(nextPreset)
-    setShowCustomCategories(nextPreset === 'custom')
-    if (nextPreset === 'standard') setEnabledCategories(STANDARD_CATEGORIES)
-    if (nextPreset === 'strict') setEnabledCategories(STRICT_CATEGORIES)
+  const dismissTwoTapHint = () => {
+    setTwoTapHintVisible(false)
+    localStorage.setItem('hasSeenTwoTapHint', 'true')
   }
 
-  const toggleCategory = (category: SensitiveCategory) => {
-    setEnabledCategories((current) =>
-      current.includes(category)
-        ? current.filter((item) => item !== category)
-        : [...current, category],
-    )
+  const replayTwoTapHint = () => {
+    localStorage.removeItem('hasSeenTwoTapHint')
+    setTwoTapHintVisible(true)
   }
-
-  const customCategoryLabels: Array<{ value: SensitiveCategory; label: string }> = [
-    { value: 'secrets', label: 'Passwords & secrets' },
-    { value: 'financial', label: 'Financial & banking' },
-    { value: 'identity', label: 'Government & legal IDs' },
-    { value: 'contact', label: 'Contact & network' },
-    { value: 'monetary', label: 'Monetary amounts' },
-    { value: 'people', label: 'Person names' },
-    { value: 'organizations', label: 'Organizations' },
-    { value: 'places', label: 'Locations & places' },
-  ]
 
   return (
     <div className="app-shell">
@@ -994,28 +982,6 @@ function AppShell() {
 
       <main className="workspace">
         <section className="editor-panel">
-          <div className="sensitivity-bar">
-            <span className="sensitivity-label">Privacy level</span>
-            <div className="preset-selector" role="group" aria-label="Sensitivity preset">
-              <button className={preset === 'standard' ? 'active' : ''} onClick={() => selectPreset('standard')}>Standard</button>
-              <button className={preset === 'strict' ? 'active' : ''} onClick={() => selectPreset('strict')}>Strict / Full Privacy</button>
-              <button className={preset === 'custom' ? 'active' : ''} onClick={() => selectPreset('custom')}>Custom</button>
-            </div>
-            {showCustomCategories && (
-              <div className="custom-categories">
-                {customCategoryLabels.map(({ value, label }) => (
-                  <label key={value}>
-                    <input
-                      type="checkbox"
-                      checked={enabledCategories.includes(value)}
-                      onChange={() => toggleCategory(value)}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
           <div className="mode-tabs">
             <button className={inputMode === 'text' ? 'active' : ''} onClick={() => setInputMode('text')}>Paste text</button>
             <button className={inputMode === 'file' ? 'active' : ''} onClick={() => setInputMode('file')}>Upload file</button>
@@ -1102,8 +1068,32 @@ function AppShell() {
                     {fileKind === 'image' && (
                       <button className="small-button" onClick={() => setAutoScanTrigger((trigger) => trigger + 1)}>Auto-Scan Text (Optional)</button>
                     )}
+                    <button className="hint-replay-button" type="button" onClick={replayTwoTapHint} aria-label="Replay two-tap hint" title="Replay two-tap hint">?</button>
                     <button className="small-button accent" onClick={exportFile}>Export sanitized</button>
                   </div>
+                  {twoTapHintVisible && (
+                    <div className="two-tap-demo" role="status" aria-label="Two-tap redaction demonstration">
+                      <svg
+                        className="two-tap-demo-svg"
+                        viewBox="0 0 220 48"
+                        width="220"
+                        height="48"
+                        aria-hidden="true"
+                      >
+                        <text x="10" y="30" className="demo-text">secret_key_9482</text>
+                        <rect className="demo-redaction-bar" x="18" y="17" width="184" height="14" rx="1" />
+                        <g className="demo-point demo-point-a">
+                          <circle cx="18" cy="24" r="4" />
+                          <circle className="demo-ring" cx="18" cy="24" r="8" />
+                        </g>
+                        <g className="demo-point demo-point-b">
+                          <circle cx="202" cy="24" r="4" />
+                          <circle className="demo-ring" cx="202" cy="24" r="8" />
+                        </g>
+                      </svg>
+                      <button className="two-tap-dismiss" type="button" onClick={dismissTwoTapHint} aria-label="Dismiss two-tap hint">×</button>
+                    </div>
+                  )}
                   <div className="two-tap-hint" role="status">
                     {pointA ? (
                       <>
@@ -1118,7 +1108,7 @@ function AppShell() {
                       className={ocrStatus.startsWith('OCR error') ? 'ocr-status-pill ocr-error' : 'ocr-status-pill'}
                       role={ocrStatus.startsWith('OCR error') ? 'alert' : 'status'}
                     >
-                      {ocrStatus || 'Running local OCR...'}
+                      {ocrStatus || 'Waiting for optional Auto-Scan'}
                     </div>
                   )}
                   <div className="canvas-wrap">

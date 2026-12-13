@@ -35,12 +35,7 @@ export interface CustomRule {
   enabled: boolean
 }
 
-export type SensitivityPreset = 'standard' | 'strict' | 'custom'
-
 export const STANDARD_CATEGORIES: SensitiveCategory[] = ['secrets', 'financial', 'identity', 'contact']
-export const STRICT_CATEGORIES: SensitiveCategory[] = [
-  ...STANDARD_CATEGORIES, 'people', 'organizations', 'places', 'monetary',
-]
 
 const luhnValid = (value: string) => {
   const digits = value.replace(/\D/g, '')
