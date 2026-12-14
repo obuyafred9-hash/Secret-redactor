@@ -236,6 +236,7 @@ function AppShell() {
   const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
+  const [paystackPublicKey, setPaystackPublicKey] = useState<string | null>(null)
   const [ocrStatus, setOcrStatus] = useState('')
   const [ocrText, setOcrText] = useState('')
   const [ocrWordCount, setOcrWordCount] = useState(0)
@@ -251,6 +252,30 @@ function AppShell() {
   const ocrMatchRectsRef = useRef<Map<string, CanvasRect[]>>(new Map())
   const ocrWorkerRef = useRef<Awaited<ReturnType<typeof createWorker>> | null>(null)
   const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
+
+  const fetchPaystackConfig = useCallback(async (): Promise<string | null> => {
+    try {
+      const response = await fetch('/api/config', { cache: 'no-store' })
+      if (!response.ok) return null
+      const result = await response.json() as { publicKey?: unknown }
+      const publicKey = typeof result.publicKey === 'string' ? result.publicKey.trim() : ''
+      setPaystackPublicKey(publicKey)
+      if (!publicKey) {
+        setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
+      } else {
+        setPurchaseMessage((current) =>
+          current === 'Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.' ? '' : current,
+        )
+      }
+      return publicKey
+    } catch {
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    void fetchPaystackConfig()
+  }, [fetchPaystackConfig])
 
   const getOcrWorker = useCallback(() => {
     if (ocrWorkerRef.current) return Promise.resolve(ocrWorkerRef.current)
@@ -813,9 +838,20 @@ function AppShell() {
 
   const startCheckout = async () => {
     await loadPaystack()
-    const publicKey = import.meta.env.VITE_PAYSTACK_PUBLIC_KEY
-    if (!publicKey || !window.PaystackPop) {
+    let publicKey = paystackPublicKey
+    if (publicKey === null) {
+      publicKey = await fetchPaystackConfig()
+    }
+    if (publicKey === null) {
+      setPurchaseMessage('Could not load Paystack configuration.')
+      return
+    }
+    if (!publicKey) {
       setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
+      return
+    }
+    if (!window.PaystackPop) {
+      setPurchaseMessage('Could not load Paystack.')
       return
     }
     const email = window.prompt('Enter the email for your Paystack receipt:')

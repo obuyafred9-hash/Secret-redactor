@@ -3,6 +3,9 @@ interface Env {
     fetch(request: Request): Promise<Response>
   }
   PAYSTACK_SECRET_KEY: string
+  VITE_PAYSTACK_PUBLIC_KEY?: string
+  NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?: string
+  PAYSTACK_PUBLIC_KEY?: string
 }
 
 interface PaystackVerification {
@@ -28,6 +31,19 @@ function json(body: unknown, status = 200): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
+
+    if (url.pathname === '/api/config') {
+      if (request.method !== 'GET') {
+        return json({ error: 'Method not allowed.' }, 405)
+      }
+      return json({
+        publicKey:
+          env.VITE_PAYSTACK_PUBLIC_KEY ||
+          env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
+          env.PAYSTACK_PUBLIC_KEY ||
+          '',
+      })
+    }
 
     if (url.pathname === '/api/verify-paystack') {
       let reference = ''
