@@ -825,49 +825,82 @@ function AppShell() {
       if (window.PaystackPop) return resolve()
       const script = document.querySelector<HTMLScriptElement>('script[data-paystack]')
       if (script) {
-        script.addEventListener('load', () => resolve(), { once: true })
+        script.addEventListener('load', () => {
+          if (window.PaystackPop) resolve()
+          else reject(new Error('Paystack inline script loaded, but PaystackPop is undefined'))
+        }, { once: true })
+        script.addEventListener('error', () => {
+          reject(new Error('Could not load the Paystack inline script'))
+        }, { once: true })
         return
       }
       const element = document.createElement('script')
       element.src = 'https://js.paystack.co/v1/inline.js'
       element.dataset.paystack = 'true'
-      element.onload = () => resolve()
-      element.onerror = () => reject(new Error('Could not load Paystack'))
+      element.onload = () => {
+        if (window.PaystackPop) resolve()
+        else reject(new Error('Paystack inline script loaded, but PaystackPop is undefined'))
+      }
+      element.onerror = () => reject(new Error('Could not load the Paystack inline script'))
       document.head.appendChild(element)
     })
 
   const startCheckout = async () => {
-    await loadPaystack()
-    let publicKey = paystackPublicKey
-    if (publicKey === null) {
-      publicKey = await fetchPaystackConfig()
-    }
-    if (publicKey === null) {
-      setPurchaseMessage('Could not load Paystack configuration.')
+    setPurchaseMessage('')
+    try {
+      await loadPaystack()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('Failed to load Paystack:', error)
+      setPurchaseMessage(message)
+      window.alert(message)
       return
     }
+
+    const publicKey = await fetchPaystackConfig()
     if (!publicKey) {
-      setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
+      const message = 'Could not load Paystack configuration. Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.'
+      setPurchaseMessage(message)
+      window.alert(message)
       return
     }
+
+    let email = window.prompt('Enter the email for your Paystack receipt:')
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+    while (!email || !emailPattern.test(email.trim())) {
+      window.alert('Please enter a valid email')
+      setPurchaseMessage('Please enter a valid email')
+      email = window.prompt('Enter the email for your Paystack receipt:')
+    }
+    email = email.trim()
+
     if (!window.PaystackPop) {
-      setPurchaseMessage('Could not load Paystack.')
+      const error = new Error('PaystackPop is undefined')
+      console.error('Failed to open Paystack:', error)
+      setPurchaseMessage(error.message)
+      window.alert(error.message)
       return
     }
-    const email = window.prompt('Enter the email for your Paystack receipt:')
-    if (!email) return
-    const handler = window.PaystackPop.setup({
-      key: publicKey,
-      email,
-      amount: 117200,
-      currency: 'KES',
-      ref: `REDACT_${Date.now()}`,
-      callback: async (response) => {
-        await verifyReference(response.reference)
-      },
-      onClose: () => undefined,
-    })
-    handler.openIframe()
+
+    try {
+      const handler = window.PaystackPop.setup({
+        key: publicKey,
+        email,
+        amount: 900,
+        currency: 'USD',
+        ref: `REDACT_${Date.now()}`,
+        callback: async (response) => {
+          await verifyReference(response.reference)
+        },
+        onClose: () => undefined,
+      })
+      handler.openIframe()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('Failed to open Paystack:', error)
+      setPurchaseMessage(`Paystack failed to open: ${message}`)
+      window.alert(`Paystack failed to open: ${message}`)
+    }
   }
 
   const verifyReference = async (reference: string) => {
