@@ -889,10 +889,12 @@ function AppShell() {
         amount: 900,
         currency: 'USD',
         ref: `REDACT_${Date.now()}`,
-        callback: async (response) => {
-          await verifyReference(response.reference)
+        callback: function(response) {
+          void verifyReference(response.reference)
         },
-        onClose: () => undefined,
+        onClose: function() {
+          return undefined
+        },
       })
       handler.openIframe()
     } catch (error) {
