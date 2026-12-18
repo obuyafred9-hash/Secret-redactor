@@ -1,8 +1,8 @@
 interface Env {
   paystack_test_secret_key?: string
   paystack_secret_key?: string
+  PAYSTACK_SECRET_KEY?: string
   VITE_PAYSTACK_PUBLIC_KEY?: string
-  NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?: string
   PAYSTACK_PUBLIC_KEY?: string
   PRO_ACTIVATION_SIGNING_KEY?: string
 }
@@ -58,15 +58,16 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
 
   const publicKey =
     context.env.VITE_PAYSTACK_PUBLIC_KEY ||
-    context.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
     context.env.PAYSTACK_PUBLIC_KEY ||
     frontendPublicKey ||
     ''
-  const publicMode = publicKey.startsWith('pk_test_')
+  const publicMode = !publicKey
     ? 'test'
-    : publicKey.startsWith('pk_live_')
-      ? 'live'
-      : 'unknown'
+    : publicKey.startsWith('pk_test_')
+      ? 'test'
+      : publicKey.startsWith('pk_live_')
+        ? 'live'
+        : 'unknown'
   if (publicMode === 'unknown') {
     return json({
       error: 'VITE_PAYSTACK_PUBLIC_KEY must start with pk_test_ or pk_live_.',
@@ -74,11 +75,14 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
   }
 
   const secret =
-    publicMode === 'test'
+    context.env.PAYSTACK_SECRET_KEY ||
+    (publicMode === 'test'
       ? context.env.paystack_test_secret_key
-      : context.env.paystack_secret_key
+      : context.env.paystack_secret_key) ||
+    context.env.paystack_secret_key ||
+    context.env.paystack_test_secret_key
   if (!secret) {
-    console.error(`Paystack verification failed: ${publicMode === 'test' ? 'paystack_test_secret_key' : 'paystack_secret_key'} is not configured`)
+    console.error('Paystack verification failed: PAYSTACK_SECRET_KEY, paystack_secret_key, or paystack_test_secret_key is not configured')
     return json({
       error: `${publicMode === 'test' ? 'Test' : 'Live'} Paystack secret key is not configured.`,
     }, 500)
@@ -92,7 +96,7 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
     }, 500)
   }
   if (mode !== publicMode) {
-    const message = `Mode mismatch: frontend is ${publicMode} but backend is ${mode}`
+    const message = `Mode mismatch: frontend ${publicMode} but backend ${mode}`
     console.error(message)
     return json({ verified: false, error: message, paystackMessage: message }, 400)
   }
@@ -105,7 +109,8 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
   if (!response.ok) {
     let paystackMessage = 'Paystack verification failed.'
     try {
-      const errorBody = await response.json() as { message?: string }
+      const errorBody = await response.json() as { status?: boolean; message?: string }
+      console.log('Full Paystack verification response:', errorBody)
       if (typeof errorBody.message === 'string' && errorBody.message.trim()) {
         paystackMessage = errorBody.message.trim()
       }
@@ -115,7 +120,7 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
     console.error(`Paystack verification error (${response.status}, ${mode} mode): ${paystackMessage}`)
     return json({
       verified: false,
-      error: 'Paystack verification failed.',
+      error: paystackMessage,
       paystackMessage,
     }, response.status === 404 ? 404 : 502)
   }
@@ -128,6 +133,7 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
 
   if (!result.status || result.data?.status !== 'success') {
     const paystackMessage = result.message || 'Transaction was not successful.'
+    console.log('Full Paystack verification response:', result)
     console.error(`Paystack verification error (200 response, ${mode} mode): ${paystackMessage}`)
     return json({
       verified: false,
@@ -138,13 +144,6 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
 
   if (!tx) {
     return json({ error: 'Transaction data is missing.' }, 400)
-  }
-
-  if (!tx.reference?.startsWith('REDACT_')) {
-    return json({
-      verified: false,
-      error: 'Payment is not eligible for Pro unlock.',
-    }, 400)
   }
 
   const isValid = (currency === "USD" && amount >= 900 && tx.status === "success") ||

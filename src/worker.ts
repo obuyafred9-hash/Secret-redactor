@@ -4,8 +4,8 @@ interface Env {
   }
   paystack_test_secret_key?: string
   paystack_secret_key?: string
+  PAYSTACK_SECRET_KEY?: string
   VITE_PAYSTACK_PUBLIC_KEY?: string
-  NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?: string
   PAYSTACK_PUBLIC_KEY?: string
 }
 
@@ -43,7 +43,7 @@ function getPublicKeyMode(publicKey: string): 'test' | 'live' | 'unknown' {
 }
 
 function mismatchMessage(frontendMode: 'test' | 'live', backendMode: 'test' | 'live'): string {
-  return `Mode mismatch: frontend is ${frontendMode} but backend is ${backendMode}`
+  return `Mode mismatch: frontend ${frontendMode} but backend ${backendMode}`
 }
 
 export default {
@@ -57,7 +57,6 @@ export default {
       return json({
         publicKey:
           env.VITE_PAYSTACK_PUBLIC_KEY ||
-          env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
           env.PAYSTACK_PUBLIC_KEY ||
           '',
       })
@@ -87,20 +86,12 @@ export default {
         }, 400)
       }
 
-      if (!reference.startsWith('REDACT_')) {
-        return json({
-          verified: false,
-          error: 'Invalid Paystack transaction reference.',
-        }, 400)
-      }
-
       const publicKey =
         env.VITE_PAYSTACK_PUBLIC_KEY ||
-        env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
         env.PAYSTACK_PUBLIC_KEY ||
         frontendPublicKey ||
         ''
-      const frontendMode = getPublicKeyMode(publicKey)
+      const frontendMode = publicKey ? getPublicKeyMode(publicKey) : 'test'
       if (frontendMode === 'unknown') {
         return json({
           verified: false,
@@ -109,11 +100,14 @@ export default {
       }
 
       const secret =
-        frontendMode === 'test'
+        env.PAYSTACK_SECRET_KEY ||
+        (frontendMode === 'test'
           ? env.paystack_test_secret_key
-          : env.paystack_secret_key
+          : env.paystack_secret_key) ||
+        env.paystack_secret_key ||
+        env.paystack_test_secret_key
       if (!secret) {
-        console.error(`Paystack verification failed: ${frontendMode === 'test' ? 'paystack_test_secret_key' : 'paystack_secret_key'} is not configured`)
+        console.error('Paystack verification failed: PAYSTACK_SECRET_KEY, paystack_secret_key, or paystack_test_secret_key is not configured')
         return json({
           verified: false,
           error: `${frontendMode === 'test' ? 'Test' : 'Live'} Paystack secret key is not configured.`,
@@ -146,7 +140,8 @@ export default {
       if (!response.ok) {
         let paystackMessage = 'Paystack verification failed.'
         try {
-          const errorBody = await response.json() as { message?: string }
+          const errorBody = await response.json() as { status?: boolean; message?: string }
+          console.log('Full Paystack verification response:', errorBody)
           if (typeof errorBody.message === 'string' && errorBody.message.trim()) {
             paystackMessage = errorBody.message.trim()
           }
@@ -156,7 +151,7 @@ export default {
         console.error(`Paystack verification error (${response.status}, ${mode} mode): ${paystackMessage}`)
         return json({
           verified: false,
-          error: 'Paystack verification failed.',
+          error: paystackMessage,
           paystackMessage,
         }, response.status === 404 ? 404 : 502)
       }
@@ -168,6 +163,7 @@ export default {
       console.log("VERIFY:", amount, currency, tx?.status)
       if (result.status === false) {
         const paystackMessage = (result as { message?: string }).message || 'Transaction verification failed.'
+        console.log('Full Paystack verification response:', result)
         console.error(`Paystack verification error (200 response, ${mode} mode): ${paystackMessage}`)
         return json({
           verified: false,
@@ -181,7 +177,6 @@ export default {
         result.status === true &&
         tx?.status === 'success' &&
         typeof tx.reference === 'string' &&
-        tx.reference.startsWith('REDACT_') &&
         isValid
 
       if (!verified) {

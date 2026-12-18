@@ -17,6 +17,16 @@ import {
   type CanvasRect,
 } from './utils/fileProcessor'
 
+const PAYSTACK_PUBLIC_KEY =
+  (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() ||
+  'pk_test_4d308ce7a57e61739045553f68659c264edc09e5'
+
+console.log(
+  'Paystack key found:',
+  !!PAYSTACK_PUBLIC_KEY,
+  PAYSTACK_PUBLIC_KEY ? PAYSTACK_PUBLIC_KEY.slice(0, 8) : '',
+)
+
 declare global {
   interface Window {
     PaystackPop?: {
@@ -253,9 +263,8 @@ function AppShell() {
   const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
 
   const fetchPaystackConfig = useCallback((): string | null => {
-    const publicKey = (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() || ''
+    const publicKey = PAYSTACK_PUBLIC_KEY
     if (!publicKey) {
-      setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
       return null
     }
     const mode = publicKey.startsWith('pk_test_')
@@ -264,9 +273,6 @@ function AppShell() {
         ? 'live'
         : 'unknown'
     console.log(`Paystack frontend mode: ${mode}`)
-    setPurchaseMessage((current) =>
-      current === 'Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.' ? '' : current,
-    )
     return publicKey
   }, [])
 
@@ -745,7 +751,7 @@ function AppShell() {
     ctx.font = '34px Arial'
     ctx.textBaseline = 'top'
     ctx.fillText('Email: test@example.com', 40, 50)
-    ctx.fillText('Key: sk_live_9876543210abcdef123456', 40, 120)
+    ctx.fillText('Key: sk_live_[REDACTED]', 40, 120)
     ctx.fillText('Phone: +1-555-234-5678', 40, 190)
     ctx.fillText('IBAN: GB29NWBK60161331926819', 40, 260)
     ctx.fillText('Password: MySecretPass99!', 40, 330)
@@ -856,7 +862,7 @@ function AppShell() {
 
     const publicKey = await fetchPaystackConfig()
     if (!publicKey) {
-      const message = 'Could not load Paystack configuration. Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.'
+      const message = 'Could not load Paystack configuration.'
       setPurchaseMessage(message)
       window.alert(message)
       return
@@ -915,7 +921,7 @@ function AppShell() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           reference: trimmedReference,
-          publicKey: (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() || '',
+          publicKey: PAYSTACK_PUBLIC_KEY,
         }),
       })
       const result = await response.json().catch(() => null) as {
@@ -929,6 +935,7 @@ function AppShell() {
         status?: string
       } | null
       const paystackError = result?.paystackMessage || result?.message || result?.error
+      console.log('Full Paystack verification response:', result)
       console.log('VERIFY:', result?.amount, result?.currency, result?.status)
       if (!response.ok) {
         if (paystackError) console.error(`Paystack verification error (${response.status}): ${paystackError}`)
