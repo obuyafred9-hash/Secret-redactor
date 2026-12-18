@@ -9,7 +9,7 @@ interface PaystackResponse {
   data?: {
     status: string
     reference: string
-    amount: number
+    amount: number | string
     currency: string
     customer?: { email?: string }
   }
@@ -64,13 +64,34 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
     return json({ error: 'Transaction was not successful.' }, 402)
   }
 
+  const tx = result.data
+  if (!tx.reference?.startsWith('REDACT_')) {
+    return json({
+      verified: false,
+      error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+    }, 400)
+  }
+
+  const amount = Number(tx.amount)
+  const currency = tx.currency?.toUpperCase()
+  const hasRequiredAmount =
+    (currency === 'USD' && amount >= 900) ||
+    (currency === 'KES' && amount >= 117200)
+
+  if (!hasRequiredAmount) {
+    return json({
+      verified: false,
+      error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+    }, 400)
+  }
+
   const signingSecret = context.env.PRO_ACTIVATION_SIGNING_KEY || secret
   const payload = JSON.stringify({
     verified: true,
-    reference: result.data.reference,
-    email: result.data.customer?.email || null,
-    amount: result.data.amount,
-    currency: result.data.currency,
+    reference: tx.reference,
+    email: tx.customer?.email || null,
+    amount: tx.amount,
+    currency: tx.currency,
   })
   const signature = await sign(payload, signingSecret)
   const payloadHex = Array.from(new TextEncoder().encode(payload), (byte) =>
@@ -78,6 +99,7 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
   ).join('')
   return json({
     verified: true,
+    reference: tx.reference,
     token: `${payloadHex}.${signature}`,
   })
 }

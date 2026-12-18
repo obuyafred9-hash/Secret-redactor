@@ -92,13 +92,17 @@ export default {
 
       const result = await response.json() as PaystackVerification
       const tx = result.data
+      const amount = Number(tx?.amount)
+      const currency = tx?.currency?.toUpperCase()
+      const hasRequiredAmount =
+        (currency === 'USD' && amount >= 900) ||
+        (currency === 'KES' && amount >= 117200)
       const verified =
         result.status === true &&
         tx?.status === 'success' &&
         typeof tx.reference === 'string' &&
         tx.reference.startsWith('REDACT_') &&
-        tx.currency === 'KES' &&
-        Number(tx.amount) >= 117200
+        hasRequiredAmount
 
       if (!verified) {
         return json({
