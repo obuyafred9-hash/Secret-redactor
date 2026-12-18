@@ -60,28 +60,33 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
   if (!response.ok) return json({ error: 'Paystack verification failed.' }, 502)
 
   const result = await response.json() as PaystackResponse
+  const tx = result.data
+  const amount = Number(tx?.amount)
+  const currency = tx?.currency?.toUpperCase()
+  console.log("VERIFY:", amount, currency, tx?.status)
+
   if (!result.status || result.data?.status !== 'success') {
     return json({ error: 'Transaction was not successful.' }, 402)
   }
 
-  const tx = result.data
+  if (!tx) {
+    return json({ error: 'Transaction data is missing.' }, 400)
+  }
+
   if (!tx.reference?.startsWith('REDACT_')) {
     return json({
       verified: false,
-      error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+      error: 'Payment is not eligible for Pro unlock.',
     }, 400)
   }
 
-  const amount = Number(tx.amount)
-  const currency = tx.currency?.toUpperCase()
-  const hasRequiredAmount =
-    (currency === 'USD' && amount >= 900) ||
-    (currency === 'KES' && amount >= 117200)
+  const isValid = (currency === "USD" && amount >= 900 && tx.status === "success") ||
+                  (currency === "KES" && amount >= 117200 && tx.status === "success")
 
-  if (!hasRequiredAmount) {
+  if (!isValid) {
     return json({
       verified: false,
-      error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+      error: 'Payment is not eligible for Pro unlock.',
     }, 400)
   }
 
@@ -101,5 +106,8 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
     verified: true,
     reference: tx.reference,
     token: `${payloadHex}.${signature}`,
+    amount,
+    currency,
+    status: tx.status,
   })
 }

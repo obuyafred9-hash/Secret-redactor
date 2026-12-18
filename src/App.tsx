@@ -913,7 +913,20 @@ function AppShell() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reference }),
       })
-      const result = await response.json() as { verified?: boolean; reference?: string; error?: string }
+      const result = await response.json() as {
+        verified?: boolean
+        reference?: string
+        error?: string
+        amount?: number
+        currency?: string
+        status?: string
+      }
+      console.log("VERIFY:", result.amount, result.currency, result.status)
+      const isValid = (result.currency === "USD" && Number(result.amount) >= 900 && result.status === "success") ||
+                      (result.currency === "KES" && Number(result.amount) >= 117200 && result.status === "success")
+      if (!isValid) {
+        throw new Error(result.error || 'Payment is not eligible for Pro unlock.')
+      }
       if (!response.ok || !result.verified || !result.reference) {
         throw new Error(result.error || 'Verification failed')
       }

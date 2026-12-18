@@ -57,20 +57,20 @@ export default {
         } catch {
           return json({
             verified: false,
-            error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+            error: 'Invalid verification request.',
           }, 400)
         }
       } else {
         return json({
           verified: false,
-          error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+          error: 'Invalid verification request.',
         }, 400)
       }
 
       if (!reference.startsWith('REDACT_')) {
         return json({
           verified: false,
-          error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+          error: 'Invalid Paystack transaction reference.',
         }, 400)
       }
 
@@ -86,7 +86,7 @@ export default {
       if (!response.ok) {
         return json({
           verified: false,
-          error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+          error: 'Paystack verification failed.',
         }, 400)
       }
 
@@ -94,24 +94,30 @@ export default {
       const tx = result.data
       const amount = Number(tx?.amount)
       const currency = tx?.currency?.toUpperCase()
-      const hasRequiredAmount =
-        (currency === 'USD' && amount >= 900) ||
-        (currency === 'KES' && amount >= 117200)
+      console.log("VERIFY:", amount, currency, tx?.status)
+      const isValid = (currency === "USD" && amount >= 900 && tx?.status === "success") ||
+                      (currency === "KES" && amount >= 117200 && tx?.status === "success")
       const verified =
         result.status === true &&
         tx?.status === 'success' &&
         typeof tx.reference === 'string' &&
         tx.reference.startsWith('REDACT_') &&
-        hasRequiredAmount
+        isValid
 
       if (!verified) {
         return json({
           verified: false,
-          error: 'Payment amount is below the required KES 1,172 for Pro unlock.',
+          error: 'Payment is not eligible for Pro unlock.',
         }, 400)
       }
 
-      return json({ verified: true, reference: tx.reference })
+      return json({
+        verified: true,
+        reference: tx.reference,
+        amount,
+        currency,
+        status: tx.status,
+      })
     }
 
     return env.ASSETS.fetch(request)
