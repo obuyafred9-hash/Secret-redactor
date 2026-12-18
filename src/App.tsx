@@ -236,7 +236,6 @@ function AppShell() {
   const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
-  const [paystackPublicKey, setPaystackPublicKey] = useState<string | null>(null)
   const [ocrStatus, setOcrStatus] = useState('')
   const [ocrText, setOcrText] = useState('')
   const [ocrWordCount, setOcrWordCount] = useState(0)
@@ -253,24 +252,22 @@ function AppShell() {
   const ocrWorkerRef = useRef<Awaited<ReturnType<typeof createWorker>> | null>(null)
   const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
 
-  const fetchPaystackConfig = useCallback(async (): Promise<string | null> => {
-    try {
-      const response = await fetch('/api/config', { cache: 'no-store' })
-      if (!response.ok) return null
-      const result = await response.json() as { publicKey?: unknown }
-      const publicKey = typeof result.publicKey === 'string' ? result.publicKey.trim() : ''
-      setPaystackPublicKey(publicKey)
-      if (!publicKey) {
-        setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
-      } else {
-        setPurchaseMessage((current) =>
-          current === 'Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.' ? '' : current,
-        )
-      }
-      return publicKey
-    } catch {
+  const fetchPaystackConfig = useCallback((): string | null => {
+    const publicKey = (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() || ''
+    if (!publicKey) {
+      setPurchaseMessage('Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.')
       return null
     }
+    const mode = publicKey.startsWith('pk_test_')
+      ? 'test'
+      : publicKey.startsWith('pk_live_')
+        ? 'live'
+        : 'unknown'
+    console.log(`Paystack frontend mode: ${mode}`)
+    setPurchaseMessage((current) =>
+      current === 'Add VITE_PAYSTACK_PUBLIC_KEY in your environment to enable checkout.' ? '' : current,
+    )
+    return publicKey
   }, [])
 
   useEffect(() => {
@@ -906,24 +903,41 @@ function AppShell() {
   }
 
   const verifyReference = async (reference: string) => {
+    const trimmedReference = reference.trim()
+    if (!trimmedReference) {
+      setPurchaseMessage('Enter a Paystack transaction reference.')
+      return
+    }
     setPurchaseMessage('Verifying purchase...')
     try {
       const response = await fetch('/api/verify-paystack', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reference }),
+        body: JSON.stringify({
+          reference: trimmedReference,
+          publicKey: (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() || '',
+        }),
       })
-      const result = await response.json() as {
+      const result = await response.json().catch(() => null) as {
         verified?: boolean
         reference?: string
         error?: string
+        message?: string
+        paystackMessage?: string
         amount?: number
         currency?: string
         status?: string
+      } | null
+      const paystackError = result?.paystackMessage || result?.message || result?.error
+      console.log('VERIFY:', result?.amount, result?.currency, result?.status)
+      if (!response.ok) {
+        if (paystackError) console.error(`Paystack verification error (${response.status}): ${paystackError}`)
+        else console.error(`Paystack verification failed with HTTP ${response.status}`)
+        throw new Error(paystackError || 'Paystack verification failed.')
       }
-      console.log("VERIFY:", result.amount, result.currency, result.status)
-      const isValid = (result.currency === "USD" && Number(result.amount) >= 900 && result.status === "success") ||
-                      (result.currency === "KES" && Number(result.amount) >= 117200 && result.status === "success")
+      if (!result) throw new Error('Paystack verification failed: invalid server response.')
+      const isValid = (result.currency === 'USD' && Number(result.amount) >= 900 && result.status === 'success') ||
+                      (result.currency === 'KES' && Number(result.amount) >= 117200 && result.status === 'success')
       if (!isValid) {
         throw new Error(result.error || 'Payment is not eligible for Pro unlock.')
       }

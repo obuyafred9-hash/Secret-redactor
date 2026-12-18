@@ -1,5 +1,9 @@
 interface Env {
-  PAYSTACK_SECRET_KEY: string
+  paystack_test_secret_key?: string
+  paystack_secret_key?: string
+  VITE_PAYSTACK_PUBLIC_KEY?: string
+  NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY?: string
+  PAYSTACK_PUBLIC_KEY?: string
   PRO_ACTIVATION_SIGNING_KEY?: string
 }
 
@@ -41,23 +45,80 @@ async function sign(value: string, secret: string) {
 }
 
 export async function onRequestPost(context: { env: Env; request: Request }) {
-  const secret = context.env.PAYSTACK_SECRET_KEY
-  if (!secret) return json({ error: 'Paystack secret key is not configured.' }, 500)
-
   let reference: string
+  let frontendPublicKey = ''
   try {
-    const body = await context.request.json() as { reference?: unknown }
+    const body = await context.request.json() as { reference?: unknown; publicKey?: unknown }
     reference = typeof body.reference === 'string' ? body.reference.trim() : ''
+    frontendPublicKey = typeof body.publicKey === 'string' ? body.publicKey.trim() : ''
   } catch {
     return json({ error: 'Invalid JSON body.' }, 400)
   }
   if (!reference) return json({ error: 'A Paystack transaction reference is required.' }, 400)
 
+  const publicKey =
+    context.env.VITE_PAYSTACK_PUBLIC_KEY ||
+    context.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
+    context.env.PAYSTACK_PUBLIC_KEY ||
+    frontendPublicKey ||
+    ''
+  const publicMode = publicKey.startsWith('pk_test_')
+    ? 'test'
+    : publicKey.startsWith('pk_live_')
+      ? 'live'
+      : 'unknown'
+  if (publicMode === 'unknown') {
+    return json({
+      error: 'VITE_PAYSTACK_PUBLIC_KEY must start with pk_test_ or pk_live_.',
+    }, 400)
+  }
+
+  const secret =
+    publicMode === 'test'
+      ? context.env.paystack_test_secret_key
+      : context.env.paystack_secret_key
+  if (!secret) {
+    console.error(`Paystack verification failed: ${publicMode === 'test' ? 'paystack_test_secret_key' : 'paystack_secret_key'} is not configured`)
+    return json({
+      error: `${publicMode === 'test' ? 'Test' : 'Live'} Paystack secret key is not configured.`,
+    }, 500)
+  }
+
+  const mode = secret.startsWith('sk_test_') ? 'test' : secret.startsWith('sk_live_') ? 'live' : 'unknown'
+  if (mode === 'unknown') {
+    return json({
+      verified: false,
+      error: 'The configured Paystack secret key has an invalid mode.',
+    }, 500)
+  }
+  if (mode !== publicMode) {
+    const message = `Mode mismatch: frontend is ${publicMode} but backend is ${mode}`
+    console.error(message)
+    return json({ verified: false, error: message, paystackMessage: message }, 400)
+  }
+  console.log(`Paystack server mode: ${mode}`)
+
   const response = await fetch(
     `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
     { headers: { Authorization: `Bearer ${secret}` } },
   )
-  if (!response.ok) return json({ error: 'Paystack verification failed.' }, 502)
+  if (!response.ok) {
+    let paystackMessage = 'Paystack verification failed.'
+    try {
+      const errorBody = await response.json() as { message?: string }
+      if (typeof errorBody.message === 'string' && errorBody.message.trim()) {
+        paystackMessage = errorBody.message.trim()
+      }
+    } catch {
+      // Preserve a fallback when Paystack returns non-JSON.
+    }
+    console.error(`Paystack verification error (${response.status}, ${mode} mode): ${paystackMessage}`)
+    return json({
+      verified: false,
+      error: 'Paystack verification failed.',
+      paystackMessage,
+    }, response.status === 404 ? 404 : 502)
+  }
 
   const result = await response.json() as PaystackResponse
   const tx = result.data
@@ -66,7 +127,13 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
   console.log("VERIFY:", amount, currency, tx?.status)
 
   if (!result.status || result.data?.status !== 'success') {
-    return json({ error: 'Transaction was not successful.' }, 402)
+    const paystackMessage = result.message || 'Transaction was not successful.'
+    console.error(`Paystack verification error (200 response, ${mode} mode): ${paystackMessage}`)
+    return json({
+      verified: false,
+      error: paystackMessage,
+      paystackMessage,
+    }, 402)
   }
 
   if (!tx) {
