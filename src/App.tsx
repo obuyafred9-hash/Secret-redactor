@@ -751,7 +751,7 @@ function AppShell() {
     ctx.font = '34px Arial'
     ctx.textBaseline = 'top'
     ctx.fillText('Email: test@example.com', 40, 50)
-    ctx.fillText('Key: sk_live_[REDACTED]', 40, 120)
+    ctx.fillText('Key: [REDACTED]', 40, 120)
     ctx.fillText('Phone: +1-555-234-5678', 40, 190)
     ctx.fillText('IBAN: GB29NWBK60161331926819', 40, 260)
     ctx.fillText('Password: MySecretPass99!', 40, 330)
@@ -916,12 +916,11 @@ function AppShell() {
     }
     setPurchaseMessage('Verifying purchase...')
     try {
-      const response = await fetch('/api/verify-paystack', {
+      const response = await fetch('/api/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           reference: trimmedReference,
-          publicKey: PAYSTACK_PUBLIC_KEY,
         }),
       })
       const result = await response.json().catch(() => null) as {

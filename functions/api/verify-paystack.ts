@@ -82,9 +82,9 @@ export async function onRequestPost(context: { env: Env; request: Request }) {
     context.env.paystack_secret_key ||
     context.env.paystack_test_secret_key
   if (!secret) {
-    console.error('Paystack verification failed: PAYSTACK_SECRET_KEY, paystack_secret_key, or paystack_test_secret_key is not configured')
+    console.error('Paystack verification failed: a PAYSTACK_SECRET_KEY, paystack_secret_key, or paystack_test_secret_key is not configured in the Cloudflare Pages Function environment')
     return json({
-      error: `${publicMode === 'test' ? 'Test' : 'Live'} Paystack secret key is not configured.`,
+      error: 'Secret key not configured in Cloudflare Pages Function env',
     }, 500)
   }
 

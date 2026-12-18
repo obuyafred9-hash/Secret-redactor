@@ -24,7 +24,7 @@ cp .env.example .env
 ```
 
 Set `VITE_PAYSTACK_PUBLIC_KEY` to a Paystack public key. This value is safe and expected to be visible in browser code.
-Set `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, and `paystack_secret_key` in Cloudflare Pages only if needed for test/live server verification. The verification endpoint supports all three names and selects the matching secret from the frontend public key; use `pk_test_*` with `sk_test_*`, or `pk_live_*` with `sk_live_*`. Never put either secret in a `VITE_*` variable.
+Set `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, or `paystack_secret_key` in Cloudflare Pages only if needed for test/live server verification. The verification endpoint reads these server-only variables from the Pages Function environment. Never put any secret in a `VITE_*` variable.
 
 ## Cloudflare Pages deployment
 
@@ -32,10 +32,10 @@ Set `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, and `paystack_secret_key`
 2. Create a Cloudflare Pages project and connect the repository.
 3. Use build command `npm run build`.
 4. Set the build output directory to `dist`.
-5. In **Cloudflare Dashboard > Pages > secret-redactor > Settings > Environment variables > Production**, add the test secret under `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, or both. Keep existing lowercase variable names if they are already configured.
+5. In **Cloudflare Dashboard > Workers & Pages > secret-redactor > Settings > Environment variables > Production**, add the secret under `PAYSTACK_SECRET_KEY` (recommended), `paystack_secret_key`, or `paystack_test_secret_key`. Choose **Secret** rather than **Variable** if the Secret type is available. For test mode, use `sk_test_*`; for live mode, use `sk_live_*`.
 6. Deploy.
 
-The verification endpoint is `src/worker.ts` at `/api/verify-paystack`. It calls Paystack's server-side verification API and does not expose the secret key.
+The verification endpoint is `functions/api/verify.js` at `/api/verify` and calls Paystack's server-side verification API. It does not expose the secret key to browser code.
 
 Never prefix either Paystack secret key with `VITE_`.
 
