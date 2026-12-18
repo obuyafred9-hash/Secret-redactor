@@ -25,7 +25,10 @@ function readFreeFileTrialUsed() {
 }
 
 export function ProProvider({ children }: { children: ReactNode }) {
-  const [isPro, setIsPro] = useState(() => localStorage.getItem(PRO_KEY) !== null)
+  const [isPro, setIsPro] = useState(() =>
+    localStorage.getItem(PRO_KEY) !== null ||
+    localStorage.getItem('pro_unlocked') === 'true'
+  )
   const [hasUsedFreeFileTrial, setHasUsedFreeFileTrial] = useState(readFreeFileTrialUsed)
   const [customRules, setRules] = useState<CustomRule[]>(() => {
     try {
@@ -36,7 +39,10 @@ export function ProProvider({ children }: { children: ReactNode }) {
   })
 
   useEffect(() => {
-    setIsPro(localStorage.getItem(PRO_KEY) !== null)
+    setIsPro(
+      localStorage.getItem(PRO_KEY) !== null ||
+      localStorage.getItem('pro_unlocked') === 'true'
+    )
     if (localStorage.getItem(FREE_FILE_TRIAL_KEY) === null) {
       localStorage.setItem(FREE_FILE_TRIAL_KEY, 'false')
     }
@@ -46,11 +52,15 @@ export function ProProvider({ children }: { children: ReactNode }) {
 
   const activatePro = (token: string) => {
     localStorage.setItem(PRO_KEY, token)
+    localStorage.setItem('pro_unlocked', 'true')
+    localStorage.setItem('pro_reference', token)
     setIsPro(true)
   }
 
   const deactivatePro = () => {
     localStorage.removeItem(PRO_KEY)
+    localStorage.removeItem('pro_unlocked')
+    localStorage.removeItem('pro_reference')
     setIsPro(false)
   }
 

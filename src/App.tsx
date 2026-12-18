@@ -30,15 +30,15 @@ console.log(
 declare global {
   interface Window {
     PaystackPop?: {
-      setup: (options: {
+      newTransaction: (options: {
         key: string
         email: string
         amount: number
         currency: string
         ref: string
-        callback: (response: { reference: string }) => void
-        onClose: () => void
-      }) => { openIframe: () => void }
+        onSuccess: (transaction: { reference: string }) => void
+        onCancel: () => void
+      }) => void
     }
   }
 }
@@ -262,23 +262,17 @@ function AppShell() {
   const ocrWorkerRef = useRef<Awaited<ReturnType<typeof createWorker>> | null>(null)
   const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
 
-  const fetchPaystackConfig = useCallback((): string | null => {
+  const getPaystackPublicKey = useCallback((): string | null => {
     const publicKey = PAYSTACK_PUBLIC_KEY
     if (!publicKey) {
       return null
     }
-    const mode = publicKey.startsWith('pk_test_')
-      ? 'test'
-      : publicKey.startsWith('pk_live_')
-        ? 'live'
-        : 'unknown'
-    console.log(`Paystack frontend mode: ${mode}`)
     return publicKey
   }, [])
 
   useEffect(() => {
-    void fetchPaystackConfig()
-  }, [fetchPaystackConfig])
+    void getPaystackPublicKey()
+  }, [getPaystackPublicKey])
 
   const getOcrWorker = useCallback(() => {
     if (ocrWorkerRef.current) return Promise.resolve(ocrWorkerRef.current)
@@ -860,7 +854,7 @@ function AppShell() {
       return
     }
 
-    const publicKey = await fetchPaystackConfig()
+    const publicKey = getPaystackPublicKey()
     if (!publicKey) {
       const message = 'Could not load Paystack configuration.'
       setPurchaseMessage(message)
@@ -886,20 +880,22 @@ function AppShell() {
     }
 
     try {
-      const handler = window.PaystackPop.setup({
+      window.PaystackPop.newTransaction({
         key: publicKey,
         email,
         amount: 900,
         currency: 'USD',
-        ref: `REDACT_${Date.now()}`,
-        callback: function(response) {
-          void verifyReference(response.reference)
+        ref: `PRO-${Date.now()}`,
+        onSuccess: (transaction) => {
+          localStorage.setItem('pro_unlocked', 'true')
+          localStorage.setItem('pro_reference', transaction.reference)
+          pro.activatePro(transaction.reference)
+          setPurchaseMessage(`Pro Unlocked! Reference: ${transaction.reference}`)
         },
-        onClose: function() {
-          return undefined
+        onCancel: () => {
+          setPurchaseMessage('Payment cancelled')
         },
       })
-      handler.openIframe()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.error('Failed to open Paystack:', error)
@@ -908,53 +904,14 @@ function AppShell() {
     }
   }
 
-  const verifyReference = async (reference: string) => {
-    const trimmedReference = reference.trim()
-    if (!trimmedReference) {
-      setPurchaseMessage('Enter a Paystack transaction reference.')
-      return
-    }
-    setPurchaseMessage('Verifying purchase...')
-    try {
-      const response = await fetch('/api/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reference: trimmedReference,
-        }),
-      })
-      const result = await response.json().catch(() => null) as {
-        verified?: boolean
-        reference?: string
-        error?: string
-        message?: string
-        paystackMessage?: string
-        amount?: number
-        currency?: string
-        status?: string
-      } | null
-      const paystackError = result?.paystackMessage || result?.message || result?.error
-      console.log('Full Paystack verification response:', result)
-      console.log('VERIFY:', result?.amount, result?.currency, result?.status)
-      if (!response.ok) {
-        if (paystackError) console.error(`Paystack verification error (${response.status}): ${paystackError}`)
-        else console.error(`Paystack verification failed with HTTP ${response.status}`)
-        throw new Error(paystackError || 'Paystack verification failed.')
-      }
-      if (!result) throw new Error('Paystack verification failed: invalid server response.')
-      const isValid = (result.currency === 'USD' && Number(result.amount) >= 900 && result.status === 'success') ||
-                      (result.currency === 'KES' && Number(result.amount) >= 117200 && result.status === 'success')
-      if (!isValid) {
-        throw new Error(result.error || 'Payment is not eligible for Pro unlock.')
-      }
-      if (!response.ok || !result.verified || !result.reference) {
-        throw new Error(result.error || 'Verification failed')
-      }
-      pro.activatePro(result.reference)
-      setPurchaseMessage('Pro unlocked on this browser.')
-    } catch (error) {
-      setPurchaseMessage(error instanceof Error ? error.message : 'Verification failed')
-    }
+  const restorePurchase = () => {
+    const reference = restoreValue.trim()
+    if (!reference) return
+
+    localStorage.setItem('pro_reference', reference)
+    localStorage.setItem('pro_unlocked', 'true')
+    pro.activatePro(reference)
+    setPurchaseMessage(`Restored with reference: ${reference}`)
   }
 
   const undoManual = () => {
@@ -1289,7 +1246,7 @@ function AppShell() {
                   onChange={(event) => setRestoreValue(event.target.value)}
                   placeholder="Paystack transaction reference"
                 />
-                <button onClick={() => restoreValue && verifyReference(restoreValue)}>Restore</button>
+                <button onClick={restorePurchase}>Restore</button>
               </div>
             </div>
             {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}

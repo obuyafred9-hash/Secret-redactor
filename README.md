@@ -24,7 +24,6 @@ cp .env.example .env
 ```
 
 Set `VITE_PAYSTACK_PUBLIC_KEY` to a Paystack public key. This value is safe and expected to be visible in browser code.
-Set `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, or `paystack_secret_key` in Cloudflare Pages only if needed for test/live server verification. The verification endpoint reads these server-only variables from the Pages Function environment. Never put any secret in a `VITE_*` variable.
 
 ## Cloudflare Pages deployment
 
@@ -32,12 +31,10 @@ Set `PAYSTACK_SECRET_KEY`, `paystack_test_secret_key`, or `paystack_secret_key` 
 2. Create a Cloudflare Pages project and connect the repository.
 3. Use build command `npm run build`.
 4. Set the build output directory to `dist`.
-5. In **Cloudflare Dashboard > Workers & Pages > secret-redactor > Settings > Environment variables > Production**, add the secret under `PAYSTACK_SECRET_KEY` (recommended), `paystack_secret_key`, or `paystack_test_secret_key`. Choose **Secret** rather than **Variable** if the Secret type is available. For test mode, use `sk_test_*`; for live mode, use `sk_live_*`.
+5. In **Cloudflare Dashboard > Workers & Pages > secret-redactor > Settings > Environment variables > Production**, add the test public key as `VITE_PAYSTACK_PUBLIC_KEY`.
 6. Deploy.
 
-The verification endpoint is `functions/api/verify.js` at `/api/verify` and calls Paystack's server-side verification API. It does not expose the secret key to browser code.
-
-Never prefix either Paystack secret key with `VITE_`.
+Payments use Paystack Inline test mode in the browser. No server verification secret or verification endpoint is required.
 
 ## Freemium behavior
 
