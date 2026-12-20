@@ -43,7 +43,6 @@ declare global {
   }
 }
 
-type InputMode = 'text' | 'file'
 type FileKind = 'text' | 'image' | 'pdf' | null
 
 interface OcrBbox {
@@ -226,12 +225,10 @@ function drawBlackBoxes(ctx: CanvasRenderingContext2D, rects: CanvasRect[]) {
 
 function AppShell() {
   const pro = usePro()
-  const [inputMode, setInputMode] = useState<InputMode>('text')
   const [text, setText] = useState('')
   const [matches, setMatches] = useState<RedactionMatch[]>([])
   const [pricingOpen, setPricingOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [fileKind, setFileKind] = useState<FileKind>(null)
   const [pdfText, setPdfText] = useState('')
@@ -450,15 +447,29 @@ function AppShell() {
   const touchGestureActiveRef = useRef(false)
   const touchCountRef = useRef(0)
   const suppressNextCanvasClickRef = useRef(false)
+  const touchStartPointRef = useRef<{ x: number; y: number } | null>(null)
 
   const handleTouchStart = (event: TouchEvent<HTMLCanvasElement>) => {
     touchCountRef.current = event.touches.length
-    if (event.touches.length >= 2) touchGestureActiveRef.current = true
+    touchGestureActiveRef.current = event.touches.length >= 2
+    const touch = event.touches[0]
+    touchStartPointRef.current = touch
+      ? { x: touch.clientX, y: touch.clientY }
+      : null
   }
 
   const handleTouchMove = (event: TouchEvent<HTMLCanvasElement>) => {
     touchCountRef.current = event.touches.length
-    if (event.touches.length >= 2) touchGestureActiveRef.current = true
+    if (event.touches.length >= 2) {
+      touchGestureActiveRef.current = true
+      return
+    }
+    const touch = event.touches[0]
+    const start = touchStartPointRef.current
+    if (touch && start) {
+      const distance = Math.hypot(touch.clientX - start.x, touch.clientY - start.y)
+      if (distance > 8) touchGestureActiveRef.current = true
+    }
   }
 
   const handleTouchEnd = (event: TouchEvent<HTMLCanvasElement>) => {
@@ -466,6 +477,7 @@ function AppShell() {
       if (event.touches.length === 0) {
         touchGestureActiveRef.current = false
         touchCountRef.current = 0
+        touchStartPointRef.current = null
       }
       return
     }
@@ -486,6 +498,7 @@ function AppShell() {
       setPointA(point)
     }
     touchCountRef.current = event.touches.length
+    touchStartPointRef.current = null
   }
 
   useEffect(() => {
@@ -725,7 +738,6 @@ function AppShell() {
       setFileKind('text')
       const contents = await incoming.text()
       setText(contents)
-      setInputMode('text')
     }
   }
 
@@ -772,7 +784,6 @@ function AppShell() {
       if (textFiles.length) {
         const contents = await Promise.all(textFiles.map((item) => item.text()))
         setText(contents.join('\n\n--- Next file ---\n\n'))
-        setInputMode('text')
         setFileKind('text')
         setFile(null)
       }
@@ -786,17 +797,6 @@ function AppShell() {
       return
     }
     if (files[0]) await processFile(files[0])
-  }
-
-  const copyOutput = async () => {
-    await navigator.clipboard.writeText(output)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1400)
-  }
-
-  const downloadText = () => {
-    const blob = new Blob([output], { type: 'text/plain;charset=utf-8' })
-    downloadBlob(blob, (file?.name || 'redacted-output.txt').replace(/\.[^.]+$/, '') + '-redacted.txt')
   }
 
   const toggleMatch = (id: string) => {
@@ -1039,41 +1039,13 @@ function AppShell() {
           <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Custom rules">Sliders</button>
           {pro.isPro
             ? <button className="pro-button" onClick={pro.deactivatePro}>Pro active</button>
-            : <button className="unlock-button" onClick={() => setPricingOpen(true)}>Unlock Pro</button>}
+            : <button className="unlock-button" onClick={() => setPricingOpen(true)}>Lifetime access</button>}
         </div>
       </header>
 
       <main className="workspace">
         <section className="editor-panel">
-          <div className="mode-tabs">
-            <button className={inputMode === 'text' ? 'active' : ''} onClick={() => setInputMode('text')}>Paste text</button>
-            <button className={inputMode === 'file' ? 'active' : ''} onClick={() => setInputMode('file')}>Upload file</button>
-          </div>
-
-          {inputMode === 'text' ? (
-            <div className="text-layout">
-              <div className="text-pane">
-                <label>Original</label>
-                <textarea
-                  value={text}
-                  onChange={(event) => setText(event.target.value)}
-                  placeholder={'Paste logs, JSON, environment variables, or any text...\n\nEverything stays in this browser.'}
-                  spellCheck={false}
-                />
-              </div>
-              <div className="text-pane">
-                <div className="pane-heading">
-                  <label>Redacted preview</label>
-                  <div>
-                    <button className="small-button" onClick={copyOutput}>{copied ? 'Copied' : 'Copy'}</button>
-                    <button className="small-button" onClick={downloadText}>Download</button>
-                  </div>
-                </div>
-                <pre>{output}</pre>
-              </div>
-            </div>
-          ) : (
-            <div className="file-layout">
+          <div className="file-layout">
               <div className="file-actions">
                 <input
                   id="upload-image"
@@ -1199,7 +1171,6 @@ function AppShell() {
                 </div>
               )}
             </div>
-          )}
         </section>
 
         <aside className="sidebar">

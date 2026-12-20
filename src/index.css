@@ -147,7 +147,7 @@ button { cursor: pointer; }
   line-height:18px; font-size:15px;
 }
 .two-tap-dismiss:hover { color:#fafafa; background:#27272a; }
-.canvas-wrap { flex:1; min-height:400px; overflow:auto; display:flex; justify-content:center; align-items:flex-start; background:#18181b; border-radius:8px; padding:12px; }
+.canvas-wrap { flex:1; min-height:400px; overflow:auto; display:flex; justify-content:center; align-items:flex-start; background:#18181b; border-radius:8px; padding:12px 48px; }
 .canvas-wrap canvas { max-width:100%; height:auto; cursor:crosshair; touch-action:pan-x pan-y pinch-zoom; box-shadow:0 12px 40px rgba(0,0,0,.35); }
 .ocr-status { max-width:280px; color:#a1a1aa; text-align:center; }
 .ocr-status-pill {
@@ -218,6 +218,7 @@ button { cursor: pointer; }
   .workspace { display:flex; flex-direction:column; }
   .editor-panel { min-height:520px; border-right:0; }
   .sidebar { max-height:220px; border-top:1px solid #27272a; }
+  .canvas-wrap { padding:12px 24px; }
   .text-layout { grid-template-columns:1fr; }
   .text-pane { min-height:230px; }
   .text-pane:first-child { border-right:0; border-bottom:1px solid #27272a; }
