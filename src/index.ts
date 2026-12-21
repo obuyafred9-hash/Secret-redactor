@@ -53,6 +53,39 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
 
+    if (
+      request.method === 'POST' &&
+      (url.pathname === '/api/checkout' || url.pathname === '/api/create-checkout')
+    ) {
+      if (!env.POLAR_ACCESS_TOKEN) {
+        return json({ error: 'Polar checkout is not configured.' }, 500)
+      }
+      if (!env.POLAR_PRODUCT_ID) {
+        return json({ error: 'The Secret Redactor product is not configured.' }, 500)
+      }
+
+      try {
+        const polar = new Polar({
+          accessToken: env.POLAR_ACCESS_TOKEN,
+          server: 'production',
+        })
+        const checkout = await polar.checkouts.create({
+          products: [env.POLAR_PRODUCT_ID],
+          successUrl: `${url.origin}/?checkout_id={CHECKOUT_ID}`,
+        })
+        const checkoutUrl =
+          (checkout as { url?: string }).url ||
+          (checkout as { checkoutUrl?: string }).checkoutUrl
+        if (!checkoutUrl) {
+          return json({ error: 'Polar did not return a checkout URL.' }, 502)
+        }
+        return json({ url: checkoutUrl, checkoutUrl })
+      } catch (error) {
+        console.error('Polar checkout creation failed:', error)
+        return json({ error: 'Unable to start checkout. Please try again.' }, 502)
+      }
+    }
+
     if (url.pathname === '/api/checkout-license' && request.method === 'GET') {
       const checkoutId = url.searchParams.get('checkout_id')
       if (!checkoutId) return json({ error: 'checkout_id is required' }, 400)

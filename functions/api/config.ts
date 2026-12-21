@@ -1,14 +1,12 @@
 interface Env {
-  VITE_PAYSTACK_PUBLIC_KEY?: string
-  PAYSTACK_PUBLIC_KEY?: string
+  POLAR_ACCESS_TOKEN?: string
+  POLAR_PRODUCT_ID?: string
 }
 
 export async function onRequestGet(context: { env: Env }) {
   return new Response(JSON.stringify({
-    publicKey:
-      context.env.VITE_PAYSTACK_PUBLIC_KEY ||
-      context.env.PAYSTACK_PUBLIC_KEY ||
-      '',
+    checkoutConfigured:
+      Boolean(context.env.POLAR_ACCESS_TOKEN && context.env.POLAR_PRODUCT_ID),
   }), {
     status: 200,
     headers: {

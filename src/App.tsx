@@ -17,9 +17,6 @@ import {
   type CanvasRect,
 } from './utils/fileProcessor'
 
-const POLAR_CHECKOUT_URL =
-  (import.meta.env.VITE_POLAR_CHECKOUT_URL as string | undefined)?.trim() || ''
-
 type FileKind = 'text' | 'image' | 'pdf' | null
 
 interface OcrBbox {
@@ -220,6 +217,8 @@ function AppShell() {
   const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
+  const [checkoutError, setCheckoutError] = useState('')
+  const [checkoutLoading, setCheckoutLoading] = useState(false)
   const [licenseModalOpen, setLicenseModalOpen] = useState(false)
   const [licenseBanner, setLicenseBanner] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
@@ -803,14 +802,26 @@ function AppShell() {
     })
   }
 
-  const startCheckout = () => {
+  const startCheckout = async () => {
+    if (checkoutLoading) return
     setPurchaseMessage('')
-    if (!POLAR_CHECKOUT_URL) {
-      const message = 'Polar checkout is not configured.'
-      setPurchaseMessage(message)
-      return
+    setCheckoutError('')
+    setCheckoutLoading(true)
+    try {
+      const response = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      })
+      const data = await response.json() as { url?: string; checkoutUrl?: string; error?: string }
+      if (!response.ok) throw new Error(data.error || 'Unable to start checkout. Please try again.')
+      const checkoutUrl = data.url || data.checkoutUrl
+      if (!checkoutUrl) throw new Error('Checkout URL was not returned. Please try again.')
+      window.location.assign(checkoutUrl)
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : 'Unable to start checkout. Please try again.')
+    } finally {
+      setCheckoutLoading(false)
     }
-    window.location.assign(POLAR_CHECKOUT_URL)
   }
 
   const verifyLicense = async () => {
@@ -1137,8 +1148,16 @@ function AppShell() {
               <li>Multi-page PDF exports</li>
               <li>Custom saved regex rules</li>
             </ul>
-            <button className="checkout-button" onClick={startCheckout}>Unlock with Polar</button>
+            <button
+              type="button"
+              className="checkout-button"
+              onClick={() => void startCheckout()}
+              disabled={checkoutLoading}
+            >
+              {checkoutLoading ? 'Starting checkout...' : 'Lifetime access — $9'}
+            </button>
             <button className="already-purchased" onClick={() => setLicenseModalOpen(true)}>Already purchased? Enter License Key</button>
+            {checkoutError && <p className="checkout-error" role="alert">{checkoutError}</p>}
             {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}
           </div>
         </div>
