@@ -243,27 +243,67 @@ export default {
           return json({ ok: false, valid: false, error: 'Enter a valid Secret Redactor Pro license key beginning with SRPRO--.' }, 400)
         }
 
-        let organizationId: string | undefined = env.POLAR_ORGANIZATION_ID || undefined
+        let organizationId: string | undefined = env.POLAR_ORGANIZATION_ID?.trim() || undefined
         if (!organizationId) {
           if (!env.POLAR_ACCESS_TOKEN) {
             return json({ ok: false, valid: false, error: 'License verification is not configured.' }, 500)
           }
-          const organizationsResponse = await polarFetch(
-            '/v1/organizations/?limit=1',
-            env.POLAR_ACCESS_TOKEN,
-          )
-          const organizationsPayload = await organizationsResponse.json().catch(() => null) as
-            | { items?: Array<{ id?: string }>; detail?: string; error?: string }
-            | null
-          if (!organizationsResponse.ok) {
-            const message = await polarError(
-              organizationsResponse,
-              organizationsPayload,
-              'organization lookup',
+
+          if (env.POLAR_PRODUCT_ID) {
+            const productResponse = await polarFetch(
+              `/v1/products/${encodeURIComponent(env.POLAR_PRODUCT_ID)}`,
+              env.POLAR_ACCESS_TOKEN,
             )
-            return json({ ok: false, valid: false, error: message }, organizationsResponse.status)
+            const productPayload = await productResponse.json().catch(() => null) as
+              | {
+                  organization_id?: string
+                  organization?: { id?: string }
+                  detail?: string
+                  error?: string
+                }
+              | null
+            if (productResponse.ok) {
+              organizationId =
+                productPayload?.organization_id?.trim() ||
+                productPayload?.organization?.id?.trim()
+            }
           }
-          organizationId = organizationsPayload?.items?.[0]?.id
+
+          if (!organizationId && env.POLAR_PRODUCT_ID) {
+            const params = new URLSearchParams({
+              product_id: env.POLAR_PRODUCT_ID,
+              limit: '1',
+            })
+            const checkoutResponse = await polarFetch(
+              `/v1/checkouts/?${params.toString()}`,
+              env.POLAR_ACCESS_TOKEN,
+            )
+            const checkoutPayload = await checkoutResponse.json().catch(() => null) as
+              | {
+                  items?: Array<{
+                    product?: { organization_id?: string }
+                    organization_id?: string
+                  }>
+                  result?: {
+                    items?: Array<{
+                      product?: { organization_id?: string }
+                      organization_id?: string
+                    }>
+                  }
+                  detail?: string
+                  error?: string
+                }
+              | null
+            if (checkoutResponse.ok) {
+              const items = Array.isArray(checkoutPayload?.items)
+                ? checkoutPayload.items
+                : checkoutPayload?.result?.items || []
+              const firstItem = items[0]
+              organizationId =
+                firstItem?.product?.organization_id?.trim() ||
+                firstItem?.organization_id?.trim()
+            }
+          }
         }
         if (!organizationId) {
           return json({ ok: false, valid: false, error: 'Could not resolve a Polar organization ID.' }, 404)
@@ -291,7 +331,22 @@ export default {
             }
           | null
         const polarStatus = activatePayload?.license_key?.status || activatePayload?.status
-        if (activateResponse.ok && [200, 201].includes(activateResponse.status) && polarStatus === 'granted') {
+        const combinedActivationMessage = [
+          typeof activatePayload?.detail === 'string' ? activatePayload.detail : '',
+          typeof activatePayload?.error === 'string' ? activatePayload.error : '',
+          typeof activatePayload?.message === 'string' ? activatePayload.message : '',
+        ].join(' ').toLowerCase()
+        const alreadyActivated =
+          combinedActivationMessage.includes('already activated') ||
+          combinedActivationMessage.includes('already been activated')
+        const activationSucceeded =
+          activateResponse.ok &&
+          [200, 201].includes(activateResponse.status) &&
+          (polarStatus === 'granted' ||
+            polarStatus === 'activated' ||
+            polarStatus === 'active' ||
+            Boolean(activatePayload?.license_key))
+        if (activationSucceeded || alreadyActivated) {
           return json({ ok: true, valid: true })
         }
 
