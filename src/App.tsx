@@ -17,31 +17,8 @@ import {
   type CanvasRect,
 } from './utils/fileProcessor'
 
-const PAYSTACK_PUBLIC_KEY =
-  (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined)?.trim() ||
-  'pk_test_4d308ce7a57e61739045553f68659c264edc09e5'
-
-console.log(
-  'Paystack key found:',
-  !!PAYSTACK_PUBLIC_KEY,
-  PAYSTACK_PUBLIC_KEY ? PAYSTACK_PUBLIC_KEY.slice(0, 8) : '',
-)
-
-declare global {
-  interface Window {
-    PaystackPop?: {
-      newTransaction: (options: {
-        key: string
-        email: string
-        amount: number
-        currency: string
-        ref: string
-        onSuccess: (transaction: { reference: string }) => void
-        onCancel: () => void
-      }) => void
-    }
-  }
-}
+const POLAR_CHECKOUT_URL =
+  (import.meta.env.VITE_POLAR_CHECKOUT_URL as string | undefined)?.trim() || ''
 
 type FileKind = 'text' | 'image' | 'pdf' | null
 
@@ -243,6 +220,8 @@ function AppShell() {
   const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
+  const [licenseModalOpen, setLicenseModalOpen] = useState(false)
+  const [licenseBanner, setLicenseBanner] = useState('')
   const [ocrStatus, setOcrStatus] = useState('')
   const [ocrText, setOcrText] = useState('')
   const [ocrWordCount, setOcrWordCount] = useState(0)
@@ -259,17 +238,24 @@ function AppShell() {
   const ocrWorkerRef = useRef<Awaited<ReturnType<typeof createWorker>> | null>(null)
   const ocrWorkerPromiseRef = useRef<Promise<Awaited<ReturnType<typeof createWorker>>> | null>(null)
 
-  const getPaystackPublicKey = useCallback((): string | null => {
-    const publicKey = PAYSTACK_PUBLIC_KEY
-    if (!publicKey) {
-      return null
-    }
-    return publicKey
-  }, [])
-
   useEffect(() => {
-    void getPaystackPublicKey()
-  }, [getPaystackPublicKey])
+    const checkoutId = new URL(window.location.href).searchParams.get('checkout_id')
+    if (!checkoutId) return
+
+    void (async () => {
+      try {
+        const response = await fetch(`/api/checkout-license?checkout_id=${encodeURIComponent(checkoutId)}`)
+        const data = await response.json() as { valid?: boolean; licenseKey?: string; error?: string }
+        if (!response.ok || !data.valid || !data.licenseKey) throw new Error(data.error || 'Payment could not be verified')
+        localStorage.setItem('licenseKey', data.licenseKey)
+        pro.activatePro(data.licenseKey)
+        setLicenseBanner(data.licenseKey)
+        setPurchaseMessage('Pro unlocked successfully.')
+      } catch (error) {
+        setPurchaseMessage(error instanceof Error ? error.message : 'Payment could not be verified')
+      }
+    })()
+  }, [])
 
   const getOcrWorker = useCallback(() => {
     if (ocrWorkerRef.current) return Promise.resolve(ocrWorkerRef.current)
@@ -817,101 +803,37 @@ function AppShell() {
     })
   }
 
-  const loadPaystack = () =>
-    new Promise<void>((resolve, reject) => {
-      if (window.PaystackPop) return resolve()
-      const script = document.querySelector<HTMLScriptElement>('script[data-paystack]')
-      if (script) {
-        script.addEventListener('load', () => {
-          if (window.PaystackPop) resolve()
-          else reject(new Error('Paystack inline script loaded, but PaystackPop is undefined'))
-        }, { once: true })
-        script.addEventListener('error', () => {
-          reject(new Error('Could not load the Paystack inline script'))
-        }, { once: true })
-        return
-      }
-      const element = document.createElement('script')
-      element.src = 'https://js.paystack.co/v1/inline.js'
-      element.dataset.paystack = 'true'
-      element.onload = () => {
-        if (window.PaystackPop) resolve()
-        else reject(new Error('Paystack inline script loaded, but PaystackPop is undefined'))
-      }
-      element.onerror = () => reject(new Error('Could not load the Paystack inline script'))
-      document.head.appendChild(element)
-    })
-
-  const startCheckout = async () => {
+  const startCheckout = () => {
     setPurchaseMessage('')
-    try {
-      await loadPaystack()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error('Failed to load Paystack:', error)
+    if (!POLAR_CHECKOUT_URL) {
+      const message = 'Polar checkout is not configured.'
       setPurchaseMessage(message)
-      window.alert(message)
       return
     }
-
-    const publicKey = getPaystackPublicKey()
-    if (!publicKey) {
-      const message = 'Could not load Paystack configuration.'
-      setPurchaseMessage(message)
-      window.alert(message)
-      return
-    }
-
-    let email = window.prompt('Enter the email for your Paystack receipt:')
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    while (!email || !emailPattern.test(email.trim())) {
-      window.alert('Please enter a valid email')
-      setPurchaseMessage('Please enter a valid email')
-      email = window.prompt('Enter the email for your Paystack receipt:')
-    }
-    email = email.trim()
-
-    if (!window.PaystackPop) {
-      const error = new Error('PaystackPop is undefined')
-      console.error('Failed to open Paystack:', error)
-      setPurchaseMessage(error.message)
-      window.alert(error.message)
-      return
-    }
-
-    try {
-      window.PaystackPop.newTransaction({
-        key: publicKey,
-        email,
-        amount: 900,
-        currency: 'USD',
-        ref: `PRO-${Date.now()}`,
-        onSuccess: (transaction) => {
-          localStorage.setItem('pro_unlocked', 'true')
-          localStorage.setItem('pro_reference', transaction.reference)
-          pro.activatePro(transaction.reference)
-          setPurchaseMessage(`Pro Unlocked! Reference: ${transaction.reference}`)
-        },
-        onCancel: () => {
-          setPurchaseMessage('Payment cancelled')
-        },
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error('Failed to open Paystack:', error)
-      setPurchaseMessage(`Paystack failed to open: ${message}`)
-      window.alert(`Paystack failed to open: ${message}`)
-    }
+    window.location.assign(POLAR_CHECKOUT_URL)
   }
 
-  const restorePurchase = () => {
-    const reference = restoreValue.trim()
-    if (!reference) return
-
-    localStorage.setItem('pro_reference', reference)
-    localStorage.setItem('pro_unlocked', 'true')
-    pro.activatePro(reference)
-    setPurchaseMessage(`Restored with reference: ${reference}`)
+  const verifyLicense = async () => {
+    const licenseKey = restoreValue.trim()
+    if (!licenseKey) return
+    setPurchaseMessage('')
+    try {
+      const response = await fetch('/api/verify-license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey }),
+      })
+      const data = await response.json() as { valid?: boolean; error?: string }
+      if (!response.ok || !data.valid) throw new Error(data.error || 'License key is not active')
+      localStorage.setItem('licenseKey', licenseKey)
+      pro.activatePro(licenseKey)
+      setLicenseBanner(licenseKey)
+      setLicenseModalOpen(false)
+      setPricingOpen(false)
+      setPurchaseMessage('Pro unlocked successfully.')
+    } catch (error) {
+      setPurchaseMessage(error instanceof Error ? error.message : 'License key is not active')
+    }
   }
 
   const undoManual = () => {
@@ -1032,6 +954,13 @@ function AppShell() {
 
   return (
     <div className="app-shell">
+      {licenseBanner && (
+        <div className="license-banner" role="status">
+          <span>Secret Redactor Pro unlocked</span>
+          <code>{licenseBanner}</code>
+          <button type="button" onClick={() => void navigator.clipboard.writeText(licenseBanner)}>Copy</button>
+        </div>
+      )}
       <header className="topbar">
         <div className="brand"><span className="brand-mark">S</span><span>Secret Redactor</span></div>
         <div className="privacy-badge"><span className="status-dot" />100% Local — Zero bytes leave your browser</div>
@@ -1201,23 +1130,38 @@ function AppShell() {
             <div className="plan-badge">Lifetime unlock</div>
             <h2>Upgrade to Secret Redactor Pro</h2>
             <p className="plan-price">KES 1,172 <span>— one time</span></p>
-            <p className="currency-note">Paystack may display or convert to your local currency at checkout.</p>
+            <p className="currency-note">Polar checkout supports secure card payments.</p>
             <ul>
               <li>Unlimited file redactions</li>
               <li>Batch file processing</li>
               <li>Multi-page PDF exports</li>
               <li>Custom saved regex rules</li>
             </ul>
-            <button className="checkout-button" onClick={startCheckout}>Unlock for $9</button>
+            <button className="checkout-button" onClick={startCheckout}>Unlock with Polar</button>
+            <button className="already-purchased" onClick={() => setLicenseModalOpen(true)}>Already purchased? Enter License Key</button>
+            {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}
+          </div>
+        </div>
+      )}
+
+      {licenseModalOpen && (
+        <div className="modal-backdrop" onMouseDown={() => setLicenseModalOpen(false)}>
+          <div className="modal" onMouseDown={(event) => event.stopPropagation()}>
+            <button className="modal-close" onClick={() => setLicenseModalOpen(false)}>×</button>
+            <div className="plan-badge">Existing customer</div>
+            <h2>Enter License Key</h2>
+            <p className="currency-note">Your key works across devices and browsers.</p>
             <div className="restore">
-              <label>Restore purchase</label>
+              <label htmlFor="license-key">License key</label>
               <div>
                 <input
+                  id="license-key"
                   value={restoreValue}
                   onChange={(event) => setRestoreValue(event.target.value)}
-                  placeholder="Paystack transaction reference"
+                  placeholder="POLAR-..."
+                  autoComplete="off"
                 />
-                <button onClick={restorePurchase}>Restore</button>
+                <button onClick={() => void verifyLicense()}>Verify</button>
               </div>
             </div>
             {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}

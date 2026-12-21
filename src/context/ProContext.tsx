@@ -14,6 +14,7 @@ interface ProContextValue {
 
 const ProContext = createContext<ProContextValue | null>(null)
 const PRO_KEY = 'secret-redactor-pro'
+const LICENSE_KEY = 'licenseKey'
 const FREE_FILE_TRIAL_KEY = 'hasUsedFreeFileTrial'
 const RULES_KEY = 'secret-redactor-custom-rules'
 
@@ -52,6 +53,7 @@ export function ProProvider({ children }: { children: ReactNode }) {
 
   const activatePro = (token: string) => {
     localStorage.setItem(PRO_KEY, token)
+    localStorage.setItem(LICENSE_KEY, token)
     localStorage.setItem('pro_unlocked', 'true')
     localStorage.setItem('pro_reference', token)
     setIsPro(true)
@@ -59,6 +61,7 @@ export function ProProvider({ children }: { children: ReactNode }) {
 
   const deactivatePro = () => {
     localStorage.removeItem(PRO_KEY)
+    localStorage.removeItem(LICENSE_KEY)
     localStorage.removeItem('pro_unlocked')
     localStorage.removeItem('pro_reference')
     setIsPro(false)
