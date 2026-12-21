@@ -32,22 +32,44 @@ export async function onRequestPost(context: { request: Request; env: Env }) {
   if (!env.POLAR_ACCESS_TOKEN) {
     return json({ valid: false, error: 'License verification is not configured.' }, 500)
   }
-  if (!env.POLAR_ORGANIZATION_ID) {
-    return json({ valid: false, error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
-  }
 
   try {
+    let organizationId = env.POLAR_ORGANIZATION_ID
+    if (!organizationId) {
+      const organizationsResponse = await fetch('https://api.polar.sh/v1/organizations/?limit=1', {
+        headers: {
+          Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN}`,
+          Accept: 'application/json',
+        },
+      })
+      const organizationsPayload = await organizationsResponse.json().catch(() => null) as
+        | { items?: Array<{ id?: string }>; detail?: string; error?: string }
+        | null
+      if (!organizationsResponse.ok) {
+        const message = organizationsPayload?.detail || organizationsPayload?.error
+          || `Polar organization lookup returned HTTP ${organizationsResponse.status}`
+        return json({ valid: false, error: message }, organizationsResponse.status)
+      }
+      organizationId = organizationsPayload?.items?.[0]?.id
+    }
+    if (!organizationId) {
+      return json({ valid: false, error: 'Could not resolve a Polar organization ID.' }, 404)
+    }
+
+    const authHeaders = {
+      Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }
+
     const activateResponse = await fetch(
       'https://api.polar.sh/v1/customer-portal/license-keys/activate',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: authHeaders,
         body: JSON.stringify({
           key: licenseKey,
-          organization_id: env.POLAR_ORGANIZATION_ID,
+          organization_id: organizationId,
           label: 'Web Browser',
         }),
       },
@@ -65,13 +87,10 @@ export async function onRequestPost(context: { request: Request; env: Env }) {
       'https://api.polar.sh/v1/customer-portal/license-keys/validate',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: authHeaders,
         body: JSON.stringify({
           key: licenseKey,
-          organization_id: env.POLAR_ORGANIZATION_ID,
+          organization_id: organizationId,
         }),
       },
     )

@@ -54,11 +54,10 @@ export default {
     if (request.method === 'GET' && url.pathname === '/api/config') {
       return json({
         checkoutConfigured: Boolean(env.POLAR_ACCESS_TOKEN && env.POLAR_PRODUCT_ID),
-        licenseConfigured: Boolean(env.POLAR_ACCESS_TOKEN && env.POLAR_ORGANIZATION_ID),
+        licenseConfigured: Boolean(env.POLAR_ACCESS_TOKEN),
         requiredEnvironmentVariables: [
           'POLAR_ACCESS_TOKEN',
           'POLAR_PRODUCT_ID',
-          'POLAR_ORGANIZATION_ID',
         ],
       })
     }
@@ -107,9 +106,6 @@ export default {
       if (!env.POLAR_ACCESS_TOKEN) {
         return json({ ok: false, error: 'POLAR_ACCESS_TOKEN is not configured.' }, 500)
       }
-      if (!env.POLAR_ORGANIZATION_ID) {
-        return json({ ok: false, error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
-      }
 
       try {
         const checkoutResponse = await polarFetch(
@@ -121,6 +117,8 @@ export default {
               status?: string
               customer_id?: string
               customerId?: string
+              organization_id?: string
+              product?: { organization_id?: string } | null
               detail?: string
               error?: string
             }
@@ -138,9 +136,37 @@ export default {
           return json({ ok: false, error: 'Checkout did not include a customer ID' }, 404)
         }
 
-        for (let attempt = 0; attempt <= 4; attempt++) {
+        let organizationId =
+          env.POLAR_ORGANIZATION_ID ||
+          checkout.product?.organization_id ||
+          checkout.organization_id
+
+        if (!organizationId) {
+          const organizationsResponse = await polarFetch(
+            '/v1/organizations/?limit=1',
+            env.POLAR_ACCESS_TOKEN,
+          )
+          const organizationsPayload = await organizationsResponse.json().catch(() => null) as
+            | { items?: Array<{ id?: string }>; detail?: string; error?: string }
+            | null
+          if (!organizationsResponse.ok) {
+            const message = await polarError(
+              organizationsResponse,
+              organizationsPayload,
+              'organization lookup',
+            )
+            return json({ ok: false, error: message }, organizationsResponse.status)
+          }
+          organizationId = organizationsPayload?.items?.[0]?.id
+        }
+
+        if (!organizationId) {
+          return json({ ok: false, error: 'Could not resolve a Polar organization ID.' }, 404)
+        }
+
+        for (let attempt = 0; attempt < 4; attempt++) {
           const params = new URLSearchParams({
-            organization_id: env.POLAR_ORGANIZATION_ID,
+            organization_id: organizationId,
             customer_id: customerId,
             limit: '100',
           })
@@ -191,7 +217,7 @@ export default {
           if (grantedKey?.key) {
             return json({ ok: true, valid: true, licenseKey: grantedKey.key })
           }
-          if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1000))
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1000))
         }
 
         return json({
@@ -219,25 +245,65 @@ export default {
         if (!env.POLAR_ACCESS_TOKEN) {
           return json({ ok: false, valid: false, error: 'POLAR_ACCESS_TOKEN is not configured.' }, 500)
         }
-        if (!env.POLAR_ORGANIZATION_ID) {
-          return json({ ok: false, valid: false, error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
+
+        let organizationId: string | undefined = env.POLAR_ORGANIZATION_ID || undefined
+        if (!organizationId) {
+          const organizationsResponse = await polarFetch(
+            '/v1/organizations/?limit=1',
+            env.POLAR_ACCESS_TOKEN,
+          )
+          const organizationsPayload = await organizationsResponse.json().catch(() => null) as
+            | { items?: Array<{ id?: string }>; detail?: string; error?: string }
+            | null
+          if (!organizationsResponse.ok) {
+            const message = await polarError(
+              organizationsResponse,
+              organizationsPayload,
+              'organization lookup',
+            )
+            return json({ ok: false, valid: false, error: message }, organizationsResponse.status)
+          }
+          organizationId = organizationsPayload?.items?.[0]?.id
+        }
+        if (!organizationId) {
+          return json({ ok: false, valid: false, error: 'Could not resolve a Polar organization ID.' }, 404)
         }
 
-        const response = await polarFetch('/v1/customer-portal/license-keys/activate', env.POLAR_ACCESS_TOKEN, {
+        const activateResponse = await polarFetch('/v1/customer-portal/license-keys/activate', env.POLAR_ACCESS_TOKEN, {
           method: 'POST',
           body: JSON.stringify({
             key: licenseKey,
-            organization_id: env.POLAR_ORGANIZATION_ID,
+            organization_id: organizationId,
             label: 'Web Browser',
           }),
         })
-        if (response.ok) return json({ ok: true, valid: true })
+        if (activateResponse.ok) return json({ ok: true, valid: true })
 
-        const payload = await response.json().catch(() => null) as
+        const activatePayload = await activateResponse.json().catch(() => null) as
           | { detail?: string; error?: string; message?: string }
           | null
-        const message = payload?.detail || payload?.error || payload?.message || 'License key is invalid or inactive'
-        return json({ ok: false, valid: false, error: message }, response.status)
+
+        const validateResponse = await polarFetch('/v1/customer-portal/license-keys/validate', env.POLAR_ACCESS_TOKEN, {
+          method: 'POST',
+          body: JSON.stringify({
+            key: licenseKey,
+            organization_id: organizationId,
+          }),
+        })
+        if (validateResponse.ok) return json({ ok: true, valid: true })
+
+        const validatePayload = await validateResponse.json().catch(() => null) as
+          | { detail?: string; error?: string; message?: string }
+          | null
+        const message =
+          validatePayload?.detail ||
+          validatePayload?.error ||
+          validatePayload?.message ||
+          activatePayload?.detail ||
+          activatePayload?.error ||
+          activatePayload?.message ||
+          'License key is invalid or inactive'
+        return json({ ok: false, valid: false, error: message }, validateResponse.status)
       } catch (error) {
         console.error('Polar license verification failed:', error)
         return json({ ok: false, valid: false, error: 'License key could not be verified' }, 400)

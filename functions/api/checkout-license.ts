@@ -13,6 +13,16 @@ interface LicenseItem {
   benefitId?: string
 }
 
+interface CheckoutPayload {
+  status?: string
+  customer_id?: string
+  customerId?: string
+  organization_id?: string
+  product?: { organization_id?: string } | null
+  detail?: string
+  error?: string
+}
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -61,21 +71,10 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
   if (!env.POLAR_ACCESS_TOKEN) {
     return json({ ok: false, error: 'POLAR_ACCESS_TOKEN is not configured.' }, 500)
   }
-  if (!env.POLAR_ORGANIZATION_ID) {
-    return json({ ok: false, error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
-  }
 
   try {
     const checkoutResponse = await polarFetch(`/v1/checkouts/${encodeURIComponent(checkoutId)}`, env.POLAR_ACCESS_TOKEN)
-    const checkoutPayload = await checkoutResponse.json().catch(() => null) as
-      | {
-          status?: string
-          customer_id?: string
-          customerId?: string
-          detail?: string
-          error?: string
-        }
-      | null
+    const checkoutPayload = await checkoutResponse.json().catch(() => null) as CheckoutPayload | null
 
     if (!checkoutResponse.ok) {
       return json(
@@ -93,10 +92,33 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
       return json({ ok: false, error: 'Checkout did not include a customer ID' }, 404)
     }
 
+    let organizationId =
+      env.POLAR_ORGANIZATION_ID ||
+      checkoutPayload.product?.organization_id ||
+      checkoutPayload.organization_id
+
+    if (!organizationId) {
+      const organizationsResponse = await polarFetch('/v1/organizations/?limit=1', env.POLAR_ACCESS_TOKEN)
+      const organizationsPayload = await organizationsResponse.json().catch(() => null) as
+        | { items?: Array<{ id?: string }>; detail?: string; error?: string }
+        | null
+      if (!organizationsResponse.ok) {
+        return json(
+          { ok: false, error: upstreamError(organizationsResponse, organizationsPayload, 'organization lookup') },
+          organizationsResponse.status,
+        )
+      }
+      organizationId = organizationsPayload?.items?.[0]?.id
+    }
+
+    if (!organizationId) {
+      return json({ ok: false, error: 'Could not resolve a Polar organization ID.' }, 404)
+    }
+
     let licenseKey: string | undefined
-    for (let attempt = 0; attempt <= 4; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       const params = new URLSearchParams({
-        organization_id: env.POLAR_ORGANIZATION_ID,
+        organization_id: organizationId,
         customer_id: customerId,
         limit: '100',
       })
@@ -123,7 +145,7 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
 
       licenseKey = grantedKey?.key
       if (licenseKey) break
-      if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1000))
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1000))
     }
 
     if (!licenseKey) {
