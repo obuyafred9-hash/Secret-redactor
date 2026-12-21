@@ -217,6 +217,7 @@ function AppShell() {
   const [autoScanTrigger, setAutoScanTrigger] = useState(0)
   const [restoreValue, setRestoreValue] = useState('')
   const [purchaseMessage, setPurchaseMessage] = useState('')
+  const [purchaseDetail, setPurchaseDetail] = useState('')
   const [checkoutError, setCheckoutError] = useState('')
   const [checkoutLoading, setCheckoutLoading] = useState(false)
   const [licenseModalOpen, setLicenseModalOpen] = useState(false)
@@ -244,14 +245,25 @@ function AppShell() {
     void (async () => {
       try {
         const response = await fetch(`/api/checkout-license?checkout_id=${encodeURIComponent(checkoutId)}`)
-        const data = await response.json() as { valid?: boolean; licenseKey?: string; error?: string }
-        if (!response.ok || !data.valid || !data.licenseKey) throw new Error(data.error || 'Payment could not be verified')
+        const data = await response.json().catch(() => null) as
+          | { valid?: boolean; licenseKey?: string; error?: string }
+          | null
+        if (!response.ok || !data?.valid || !data.licenseKey) {
+          const detail = data?.error
+            || `Payment could not be verified (HTTP ${response.status})`
+          setPurchaseMessage('Checkout could not be verified')
+          setPurchaseDetail(detail)
+          return
+        }
         localStorage.setItem('licenseKey', data.licenseKey)
         pro.activatePro(data.licenseKey)
         setLicenseBanner(data.licenseKey)
         setPurchaseMessage('Pro unlocked successfully.')
+        setPurchaseDetail('')
       } catch (error) {
-        setPurchaseMessage(error instanceof Error ? error.message : 'Payment could not be verified')
+        const detail = error instanceof Error ? error.message : 'Payment could not be verified'
+        setPurchaseMessage('Checkout could not be verified')
+        setPurchaseDetail(detail)
       }
     })()
   }, [])
@@ -805,6 +817,7 @@ function AppShell() {
   const startCheckout = async () => {
     if (checkoutLoading) return
     setPurchaseMessage('')
+    setPurchaseDetail('')
     setCheckoutError('')
     setCheckoutLoading(true)
     try {
@@ -828,6 +841,7 @@ function AppShell() {
     const licenseKey = restoreValue.trim()
     if (!licenseKey) return
     setPurchaseMessage('')
+    setPurchaseDetail('')
     try {
       const response = await fetch('/api/verify-license', {
         method: 'POST',
@@ -1159,6 +1173,7 @@ function AppShell() {
             <button className="already-purchased" onClick={() => setLicenseModalOpen(true)}>Already purchased? Enter License Key</button>
             {checkoutError && <p className="checkout-error" role="alert">{checkoutError}</p>}
             {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}
+            {purchaseDetail && <p className="checkout-error" role="alert">{purchaseDetail}</p>}
           </div>
         </div>
       )}
@@ -1184,6 +1199,7 @@ function AppShell() {
               </div>
             </div>
             {purchaseMessage && <p className="purchase-message">{purchaseMessage}</p>}
+            {purchaseDetail && <p className="checkout-error" role="alert">{purchaseDetail}</p>}
           </div>
         </div>
       )}

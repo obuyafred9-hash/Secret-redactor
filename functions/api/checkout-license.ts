@@ -33,18 +33,36 @@ async function polarFetch(path: string, token: string, init: RequestInit = {}) {
   })
 }
 
+function upstreamError(response: Response, payload: unknown, action: string) {
+  const body = payload as { detail?: string; error?: string; message?: string } | null
+  const upstreamMessage = body?.detail || body?.error || body?.message
+  if (response.status === 401) {
+    return `Polar ${action} returned HTTP 401: ${
+      upstreamMessage || 'missing or invalid POLAR_ACCESS_TOKEN'
+    }`
+  }
+  if (response.status === 403) {
+    return `Polar ${action} returned HTTP 403: ${
+      upstreamMessage || 'missing token scopes'
+    }. The token needs checkouts:read and license_keys:read scopes`
+  }
+  return upstreamMessage
+    ? `Polar ${action} returned HTTP ${response.status}: ${upstreamMessage}`
+    : `Polar ${action} returned HTTP ${response.status}`
+}
+
 export async function onRequestGet(context: { request: Request; env: Env }) {
   const { request, env } = context
   const checkoutId = new URL(request.url).searchParams.get('checkout_id')
 
   if (!checkoutId) {
-    return json({ error: 'checkout_id is required' }, 400)
+    return json({ ok: false, error: 'checkout_id is required' }, 400)
   }
   if (!env.POLAR_ACCESS_TOKEN) {
-    return json({ error: 'Polar checkout verification is not configured.' }, 500)
+    return json({ ok: false, error: 'POLAR_ACCESS_TOKEN is not configured.' }, 500)
   }
   if (!env.POLAR_ORGANIZATION_ID) {
-    return json({ error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
+    return json({ ok: false, error: 'POLAR_ORGANIZATION_ID is not configured.' }, 500)
   }
 
   try {
@@ -61,22 +79,22 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
 
     if (!checkoutResponse.ok) {
       return json(
-        { error: checkoutPayload?.detail || checkoutPayload?.error || 'Checkout could not be verified' },
+        { ok: false, error: upstreamError(checkoutResponse, checkoutPayload, 'checkout lookup') },
         checkoutResponse.status,
       )
     }
 
     if (!checkoutPayload || !['succeeded', 'confirmed'].includes(checkoutPayload.status || '')) {
-      return json({ error: 'Checkout payment has not succeeded' }, 402)
+      return json({ ok: false, error: 'Checkout payment has not succeeded' }, 402)
     }
 
     const customerId = checkoutPayload.customer_id || checkoutPayload.customerId
     if (!customerId) {
-      return json({ error: 'Checkout did not include a customer ID' }, 404)
+      return json({ ok: false, error: 'Checkout did not include a customer ID' }, 404)
     }
 
     let licenseKey: string | undefined
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt <= 4; attempt++) {
       const params = new URLSearchParams({
         organization_id: env.POLAR_ORGANIZATION_ID,
         customer_id: customerId,
@@ -89,7 +107,7 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
 
       if (!licenseResponse.ok) {
         return json(
-          { error: licensePayload?.detail || licensePayload?.error || 'License grant could not be retrieved' },
+          { ok: false, error: upstreamError(licenseResponse, licensePayload, 'license key lookup') },
           licenseResponse.status,
         )
       }
@@ -105,16 +123,24 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
 
       licenseKey = grantedKey?.key
       if (licenseKey) break
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000))
+      if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1000))
     }
 
     if (!licenseKey) {
-      return json({ valid: false, error: 'No license key was found for this purchase yet. Please try again shortly.' }, 404)
+      return json({
+        ok: false,
+        valid: false,
+        error: 'No license key was found for this purchase. Polar returned an empty license_keys array.',
+      }, 404)
     }
 
-    return json({ valid: true, licenseKey })
+    return json({ ok: true, valid: true, licenseKey })
   } catch (error) {
     console.error('Polar checkout verification failed:', error)
-    return json({ valid: false, error: 'Checkout could not be verified' }, 400)
+    const detail = error instanceof Error ? error.message : String(error)
+    return json(
+      { ok: false, valid: false, error: `Checkout could not be verified: ${detail}` },
+      502,
+    )
   }
 }
