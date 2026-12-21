@@ -29,13 +29,13 @@ export async function onRequestPost(context: { request: Request; env: Env }) {
   if (!licenseKey.startsWith('SRPRO--')) {
     return json({ valid: false, error: 'Enter a valid Secret Redactor Pro license key beginning with SRPRO--.' }, 400)
   }
-  if (!env.POLAR_ACCESS_TOKEN) {
-    return json({ valid: false, error: 'License verification is not configured.' }, 500)
-  }
 
   try {
     let organizationId = env.POLAR_ORGANIZATION_ID
     if (!organizationId) {
+      if (!env.POLAR_ACCESS_TOKEN) {
+        return json({ ok: false, valid: false, error: 'License verification is not configured.' }, 500)
+      }
       const organizationsResponse = await fetch('https://api.polar.sh/v1/organizations/?limit=1', {
         headers: {
           Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN}`,
@@ -53,64 +53,63 @@ export async function onRequestPost(context: { request: Request; env: Env }) {
       organizationId = organizationsPayload?.items?.[0]?.id
     }
     if (!organizationId) {
-      return json({ valid: false, error: 'Could not resolve a Polar organization ID.' }, 404)
-    }
-
-    const authHeaders = {
-      Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+      return json({ ok: false, valid: false, error: 'Could not resolve a Polar organization ID.' }, 404)
     }
 
     const activateResponse = await fetch(
       'https://api.polar.sh/v1/customer-portal/license-keys/activate',
       {
         method: 'POST',
-        headers: authHeaders,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           key: licenseKey,
           organization_id: organizationId,
-          label: 'Web Browser',
+          label: 'Secret Redactor Web',
         }),
       },
     )
 
-    if (activateResponse.ok) {
-      return json({ valid: true })
+    const activatePayload = await activateResponse.json().catch(() => null) as {
+      status?: string
+      detail?: unknown
+      error?: unknown
+      message?: unknown
+      license_key?: { status?: string }
     }
 
-    const activatePayload = await activateResponse.json().catch(() => null) as
-      | { detail?: string; error?: string }
-      | null
-
-    const validateResponse = await fetch(
-      'https://api.polar.sh/v1/customer-portal/license-keys/validate',
-      {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          key: licenseKey,
-          organization_id: organizationId,
-        }),
-      },
-    )
-
-    if (validateResponse.ok) {
-      return json({ valid: true })
+    const polarStatus = activatePayload?.license_key?.status || activatePayload?.status
+    if (activateResponse.ok && [200, 201].includes(activateResponse.status) && polarStatus === 'granted') {
+      return json({ ok: true, valid: true })
     }
 
-    const validatePayload = await validateResponse.json().catch(() => null) as
-      | { detail?: string; error?: string }
-      | null
-    const message = validatePayload?.detail
-      || validatePayload?.error
-      || activatePayload?.detail
-      || activatePayload?.error
-      || 'License key is invalid or inactive'
+    const extractPolarMessage = (payload: typeof activatePayload): string => {
+      const detail = payload?.detail
+      if (typeof detail === 'string') return detail
+      if (Array.isArray(detail)) {
+        const messages = detail
+          .map((item) => typeof item === 'string'
+            ? item
+            : item && typeof item === 'object' && 'msg' in item && typeof item.msg === 'string'
+              ? item.msg
+              : '')
+          .filter(Boolean)
+        if (messages.length) return messages.join('; ')
+      }
+      if (typeof payload?.error === 'string') return payload.error
+      if (payload?.error && typeof payload.error === 'object' && 'message' in payload.error && typeof payload.error.message === 'string') {
+        return payload.error.message
+      }
+      if (typeof payload?.message === 'string') return payload.message
+      return 'License key is invalid or inactive'
+    }
 
-    return json({ valid: false, error: message }, 400)
+    const message = extractPolarMessage(activatePayload)
+    return json({ ok: false, valid: false, error: message }, activateResponse.ok ? 400 : activateResponse.status)
   } catch (error) {
     console.error('Polar license verification failed:', error)
-    return json({ valid: false, error: 'License key could not be verified' }, 400)
+    return json({ ok: false, valid: false, error: 'License key could not be verified' }, 400)
   }
 }

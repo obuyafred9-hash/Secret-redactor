@@ -848,8 +848,8 @@ function AppShell() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ licenseKey }),
       })
-      const data = await response.json() as { valid?: boolean; error?: string }
-      if (!response.ok || !data.valid) throw new Error(data.error || 'License key is not active')
+      const data = await response.json() as { ok?: boolean; valid?: boolean; error?: string }
+      if (!response.ok || (!data.valid && !data.ok)) throw new Error(data.error || 'License key is not active')
       localStorage.setItem('licenseKey', licenseKey)
       pro.activatePro(licenseKey)
       setLicenseBanner(licenseKey)
