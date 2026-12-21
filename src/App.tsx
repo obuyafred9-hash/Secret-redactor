@@ -1177,7 +1177,7 @@ function AppShell() {
                   id="license-key"
                   value={restoreValue}
                   onChange={(event) => setRestoreValue(event.target.value)}
-                  placeholder="POLAR-..."
+                  placeholder="SRPRO--..."
                   autoComplete="off"
                 />
                 <button onClick={() => void verifyLicense()}>Verify</button>
