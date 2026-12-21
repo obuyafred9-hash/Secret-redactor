@@ -981,7 +981,10 @@ function AppShell() {
     <div className="app-shell">
       {licenseBanner && (
         <div className="license-banner" role="status">
-          <span>Secret Redactor Pro unlocked</span>
+          <div className="license-banner-copy">
+            <strong>Secret Redactor Pro unlocked</strong>
+            <span>Save this license key to unlock Pro on other devices.</span>
+          </div>
           <code>{licenseBanner}</code>
           <button type="button" onClick={() => void navigator.clipboard.writeText(licenseBanner)}>Copy</button>
         </div>
